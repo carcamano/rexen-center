@@ -5,6 +5,21 @@ All notable changes to ReXen Center. Versions follow the workspace version in
 
 ## Unreleased
 
+## 0.4.1 — 2026-12-04
+
+Menus take their style from one place; nothing changes on screen.
+
+- **One menu style**
+  ([#14](https://github.com/carcamano/rexen-center/pull/14), by
+  [@FnnDK](https://github.com/FnnDK)): egui gives each menu its own style,
+  with 2 points around an item's label whatever the window's spacing, so
+  every menu had to add the app's padding itself, and one that didn't came
+  out cramped. Menus, submenus, context menus and pull-downs now open through
+  the app's own helpers (`controls::menu_button`, `context_menu`,
+  `menu_popup`, `context_menu_popup`), which give them the app's menu style;
+  a submenu takes its menu's. Clippy rejects egui's own menu calls in the
+  app, naming the helper to use. Menus draw exactly as in 0.4.0.
+
 ## 0.4.0 — 2026-12-02
 
 A dashboard Performance tab, CPU averages and heat maps, storage usage
