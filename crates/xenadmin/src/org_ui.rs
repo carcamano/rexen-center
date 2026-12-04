@@ -562,8 +562,7 @@ impl OrgUi {
                     backend,
                     &mut self.drop_hint,
                 );
-                r.context_menu(|ui| {
-                    crate::controls::menu_padding(ui);
+                crate::controls::context_menu(&r, |ui| {
                     if ui.button(s.new_folder).clicked() {
                         self.dialog = Some(OrgDialog::NewFolder {
                             parent: "/".into(),
@@ -576,8 +575,7 @@ impl OrgUi {
             if let Selection::SavedSearch(uuid) = &root_sel
                 && let Some((Some(c), search)) = self.saved_search(&w)
             {
-                r.context_menu(|ui| {
-                    crate::controls::menu_padding(ui);
+                crate::controls::context_menu(&r, |ui| {
                     if ui.button(s.delete).clicked() {
                         self.dialog = Some(OrgDialog::DeleteSearch {
                             connection: c,
@@ -694,8 +692,7 @@ impl OrgUi {
                 &mut me.drop_hint,
             );
             if has_context_menu(state, n, parent_folder, parent_group, in_org_view) {
-                r.context_menu(|ui| {
-                    crate::controls::menu_padding(ui);
+                crate::controls::context_menu(&r, |ui| {
                     me.context_menu(
                         ui,
                         state,

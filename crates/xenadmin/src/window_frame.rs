@@ -39,9 +39,9 @@ use std::path::{Path, PathBuf};
 
 use egui::{
     Align, Area, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Image, Layout, Margin,
-    Order, PointerButton, Popup, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Stroke,
-    StrokeKind, TextStyle, TextWrapMode, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2,
-    ViewportCommand, WidgetInfo, WidgetText, pos2, vec2, viewport::ResizeDirection,
+    Order, PointerButton, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Stroke, StrokeKind,
+    TextStyle, TextWrapMode, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, ViewportCommand,
+    WidgetInfo, WidgetText, pos2, vec2, viewport::ResizeDirection,
 };
 
 use crate::i18n::strings;
@@ -631,10 +631,9 @@ impl WindowFrame {
         } else {
             None
         };
-        Popup::context_menu(&bar).open_memory(open).show(|ui| {
-            crate::controls::menu_padding(ui);
-            window_menu(ui, state);
-        });
+        crate::controls::context_menu_popup(&bar)
+            .open_memory(open)
+            .show(|ui| window_menu(ui, state));
     }
 
     fn layout_has(&self, control: Control) -> bool {

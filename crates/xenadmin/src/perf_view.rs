@@ -160,8 +160,7 @@ impl Performance {
                 fill(p.showing, &[("range", self.zoom.label())]),
             )
             .on_hover_text(p.zoom);
-            egui::Popup::menu(&zoom).show(|ui| {
-                crate::controls::menu_padding(ui);
+            crate::controls::menu_popup(&zoom).show(|ui| {
                 for zoom in Zoom::ALL {
                     if ui
                         .selectable_label(self.zoom == zoom, zoom.label())

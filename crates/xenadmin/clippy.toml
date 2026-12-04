@@ -1,0 +1,10 @@
+# egui gives every menu a style of its own, whatever the window's spacing:
+# menus open through crate::controls, which gives them the app's menu style.
+disallowed-methods = [
+    { path = "egui::Ui::menu_button", reason = "use controls::menu_button, in the app's menu style" },
+    { path = "egui::Ui::menu_image_button", reason = "use controls::menu_button, in the app's menu style" },
+    { path = "egui::Ui::menu_image_text_button", reason = "use controls::menu_button, in the app's menu style" },
+    { path = "egui::Response::context_menu", reason = "use controls::context_menu, in the app's menu style" },
+    { path = "egui::Popup::menu", reason = "use controls::menu_popup, in the app's menu style" },
+    { path = "egui::Popup::context_menu", reason = "use controls::context_menu_popup, in the app's menu style" },
+]
