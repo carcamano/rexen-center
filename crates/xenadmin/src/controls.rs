@@ -370,10 +370,7 @@ where
     segments.push(Segment::new(None, menu_label.into(), menu_on));
     let (changed, menu_response) = Segments::build(ui, segments, Some(width)).show(ui, selected);
     if let Some(response) = menu_response {
-        egui::Popup::menu(&response).show(|ui| {
-            menu_padding(ui);
-            menu(ui);
-        });
+        menu_popup(&response).show(menu);
     }
     changed
 }
@@ -620,11 +617,73 @@ impl<T: PartialEq + Clone> Segments<T> {
     }
 }
 
+// ---- menus --------------------------------------------------------------------
+
+/// The style of every menu, context menu and submenu: egui's own menu style
+/// (an item has no frame until it is highlighted), with the items as the Mac
+/// draws them: the label 10 points inside its highlight, the rows about 22
+/// points tall and next to each other (a separator then takes about 10
+/// points).
+///
+/// A menu does not take the window's style: egui gives each one
+/// [`egui::containers::menu::menu_style`], with 2 points around an item's
+/// label whatever the window's spacing. So menus open through
+/// [`menu_button`], [`context_menu`], [`menu_popup`] and
+/// [`context_menu_popup`], which give them this style, and a submenu takes
+/// its menu's. The crate's `clippy.toml` turns egui's own functions away.
+pub fn menu_style(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = vec2(10.0, 3.0);
+    style.spacing.item_spacing.y = 2.0;
+}
+
+/// [`Ui::menu_button`] with its menu in [`menu_style`]: a button that opens
+/// a menu or, in a menu, an item that opens a submenu.
+pub fn menu_button<'a, R>(
+    ui: &mut Ui,
+    atoms: impl egui::IntoAtoms<'a>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    use egui::containers::menu::{self, MenuButton, MenuConfig, SubMenuButton};
+    let config = MenuConfig::find(ui).style(menu_style);
+    let (response, inner) = if menu::is_in_menu(ui) {
+        SubMenuButton::new(atoms)
+            .config(config)
+            .ui(ui, add_contents)
+    } else {
+        MenuButton::new(atoms).config(config).ui(ui, add_contents)
+    };
+    egui::InnerResponse::new(inner.map(|i| i.inner), response)
+}
+
+/// [`Response::context_menu`] in [`menu_style`]: `add_contents` on a
+/// secondary click.
+pub fn context_menu(
+    response: &Response,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Option<egui::InnerResponse<()>> {
+    context_menu_popup(response).show(add_contents)
+}
+
+/// [`egui::Popup::context_menu`] in [`menu_style`], for a context menu that
+/// needs more than [`context_menu`] (one that also opens on request).
+#[expect(clippy::disallowed_methods, reason = "gives it the menu style")]
+pub fn context_menu_popup(response: &Response) -> egui::Popup<'static> {
+    egui::Popup::context_menu(response).style(menu_style)
+}
+
+/// [`egui::Popup::menu`] in [`menu_style`]: the menu of a button drawn here,
+/// such as [`pull_down_button`] or [`segmented_with_menu`]'s last segment.
+#[expect(clippy::disallowed_methods, reason = "gives it the menu style")]
+pub fn menu_popup(response: &Response) -> egui::Popup<'static> {
+    egui::Popup::menu(response).style(menu_style)
+}
+
 // ---- pull-down buttons -------------------------------------------------------
 
 /// A button that opens a menu, as macOS draws a pull-down: its text, then a
 /// chevron at its right end (painted, so that its label stays `text`).
-/// Attach the menu with [`egui::Popup::menu`] on the response.
+/// Attach the menu with [`menu_popup`] on the response.
 pub fn pull_down_button(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     let text: WidgetText = text.into();
     let label = text.text().to_owned();
@@ -729,17 +788,6 @@ pub fn set_spacing(ctx: &egui::Context) {
             w.corner_radius = egui::CornerRadius::same(6);
         }
     });
-}
-
-/// A menu's items as the Mac draws them: the label 10 points inside its
-/// highlight, the rows about 22 points tall and next to each other (a
-/// separator then takes about 10 points). egui gives every menu a style of
-/// its own, with 2 points around an item's label whatever the window's
-/// spacing, so each menu calls this first.
-pub fn menu_padding(ui: &mut Ui) {
-    let spacing = ui.spacing_mut();
-    spacing.button_padding = vec2(10.0, 3.0);
-    spacing.item_spacing.y = 2.0;
 }
 
 /// The margins of the window's panels: the tree beside, the details in the
