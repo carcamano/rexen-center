@@ -156,6 +156,9 @@ pub struct Preferences {
     /// Options > Updates: look for a newer release on GitHub shortly after
     /// the start, at most once a day (this console's own).
     pub check_for_updates: bool,
+    /// View > Console Statistics: the numbers of the console's session
+    /// (updates per second, bytes, intervals) in its corner.
+    pub console_statistics: bool,
 }
 
 /// The colour theme (this console's own; the original had none).
@@ -211,6 +214,7 @@ impl Default for Preferences {
             theme: ThemeSetting::System,
             language: String::new(),
             check_for_updates: true,
+            console_statistics: false,
         }
     }
 }
