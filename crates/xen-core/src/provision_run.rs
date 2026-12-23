@@ -160,6 +160,11 @@ pub(crate) async fn run(
         | ActionRequest::Org(_)
         | ActionRequest::InstallUpdates(_)
         | ActionRequest::DiscardRollingUpdate { .. }
+        | ActionRequest::Balance { .. }
+        | ActionRequest::RunBackup(_)
+        | ActionRequest::RestoreBackup(_)
+        | ActionRequest::ImportVmware(_)
+        | ActionRequest::TestBackup { .. }
         | ActionRequest::Device(_)
         | ActionRequest::DismissAlerts { .. }
         | ActionRequest::SetPerfmon { .. }

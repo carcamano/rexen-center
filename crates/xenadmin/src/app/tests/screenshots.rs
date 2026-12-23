@@ -892,3 +892,332 @@ fn host_updates_screenshots() {
         settle(&mut h);
     }
 }
+
+/// The approval of an assistant's plan in the window (dark): what the
+/// MCP server leaves in the approvals folder with `approval = "window"`.
+///
+/// ```text
+/// REXEN_SCREENSHOTS_DIR=/some/dir cargo test -p xenadmin \
+///   --features readme-screenshots mcp_approval_screenshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "writes a screenshot to REXEN_SCREENSHOTS_DIR (mock server only)"]
+fn mcp_approval_screenshot() {
+    use serde_json::json;
+    use xen_mcp::approval::{Approvals, Request, StepRequest};
+
+    let dir =
+        PathBuf::from(std::env::var("REXEN_SCREENSHOTS_DIR").expect("set REXEN_SCREENSHOTS_DIR"));
+    std::fs::create_dir_all(&dir).expect("the screenshot folder");
+    let folder = std::env::temp_dir().join(format!("rexen-mcp-shot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let approvals = Approvals::in_config_dir(&folder);
+    approvals.prepare().expect("the approvals folder");
+    let runtime = runtime();
+    let server = runtime.block_on(MockServer::start(false));
+    let mut h = screenshot_harness(&runtime);
+    set_theme(&mut h, ThemeSetting::Dark);
+    connect_through_dialog(&mut h, &server.address(), xapi_mock::PASSWORD);
+    step_until(&mut h, "tree", |h| {
+        h.query_by_label("Lab Pool").is_some()
+            && first_conn(h).is_some_and(|c| c.status.is_connected())
+    });
+    let conn = first_conn(&h).unwrap().id;
+    select(&mut h, Selection::Vm(conn, Ref::<Vm>::new(DB)));
+    h.state_mut().mcp = crate::mcp_ui::McpApprovalUi::new(approvals.clone(), None);
+
+    let step = |tool: &str, arguments: serde_json::Value, summary: &str| StepRequest {
+        tool: tool.into(),
+        arguments,
+        summary: summary.into(),
+        creates: Vec::new(),
+        destroys: Vec::new(),
+        notes: Vec::new(),
+    };
+    let mut snapshot = step(
+        "vm_snapshot",
+        json!({"vm": "db-01", "name": "before-memory"}),
+        "take the snapshot 'before-memory' of VM 'db-01'",
+    );
+    snapshot.creates.push("snapshot 'before-memory'".into());
+    let memory = step(
+        "vm_set_memory",
+        json!({"vm": "db-01", "memory_bytes": 12884901888u64}),
+        "set the memory of VM 'db-01' to 12.0 GiB",
+    );
+    let start = step("vm_start", json!({"vm": "db-01"}), "start of VM 'db-01'");
+    let mut request = Request {
+        id: "plan-1-0a1b2c3d".into(),
+        hash: String::new(),
+        client: "Claude Desktop 1.4".into(),
+        title: "Give the database more memory".into(),
+        rationale: "db-01 has swapped for the last hour and the host has 40 GiB free".into(),
+        steps: vec![snapshot, memory, start],
+        expires: i64::MAX,
+    };
+    request.hash = request.shown_hash();
+    approvals.ask(&request).expect("the request");
+    step_until(&mut h, "the approval dialog", |h| {
+        h.query_by_label(crate::mcp_strings::mcp_strings().dialog_title)
+            .is_some()
+    });
+    settle(&mut h);
+    shoot(&mut h, &dir, "mcp-approval-dark.png");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The Health tab and page, Options > Health, the Balance Load dialog and
+/// the inventory export, in light and dark, over the lab pool with an
+/// overloaded server.
+///
+/// ```text
+/// REXEN_SCREENSHOTS_DIR=/some/dir cargo test -p xenadmin \
+///   --features readme-screenshots health_screenshots -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "writes screenshots to REXEN_SCREENSHOTS_DIR (mock server only)"]
+fn health_screenshots() {
+    use super::health::{H2, POOL, loaded_lab, set_loads};
+    use crate::health_strings::health_strings;
+
+    let dir =
+        PathBuf::from(std::env::var("REXEN_SCREENSHOTS_DIR").expect("set REXEN_SCREENSHOTS_DIR"));
+    std::fs::create_dir_all(&dir).expect("the screenshot folder");
+    let runtime = runtime();
+    let server = runtime.block_on(MockServer::start_with_records(false, loaded_lab()));
+    runtime.block_on(server.serve_member(H2));
+    set_loads(&server);
+    // A repository that lost its connection to one server, and a clock.
+    let pbd = server
+        .refs("pbd")
+        .into_iter()
+        .find(|r| {
+            server.field("pbd", r, "SR") == Some(serde_json::json!("OpaqueRef:sr-nfs"))
+                && server.field("pbd", r, "host") == Some(serde_json::json!(super::health::H2))
+        })
+        .expect("the PBD");
+    server.set_field("pbd", &pbd, "currently_attached", serde_json::json!(false));
+    server.set_clock_offset(super::health::H2, 42);
+    let mut h = screenshot_harness(&runtime);
+    let s = health_strings();
+    for (theme, suffix) in [(ThemeSetting::Light, "light"), (ThemeSetting::Dark, "dark")] {
+        set_theme(&mut h, theme);
+        if first_conn(&h).is_none() {
+            connect_through_dialog(&mut h, &server.address(), xapi_mock::PASSWORD);
+            step_until(&mut h, "tree", |h| {
+                h.query_by_label("Lab Pool").is_some()
+                    && first_conn(h).is_some_and(|c| c.rbac.is_some())
+            });
+        }
+        h.state_mut().events_open = false;
+        let conn = first_conn(&h).unwrap().id;
+        select(&mut h, Selection::Pool(conn, Ref::new(POOL)));
+        h.state_mut().tab = Tab::Health;
+        let cpu = "The CPUs of 'xcp-host-01' averaged 95% over the last 15 minutes.";
+        step_until(&mut h, "the load", |h| shows(h, cpu));
+        settle(&mut h);
+        press(&mut h, cpu);
+        shoot(&mut h, &dir, &format!("health-tab-{suffix}.png"));
+        press(&mut h, cpu);
+        select(&mut h, Selection::Health);
+        shoot(&mut h, &dir, &format!("health-page-{suffix}.png"));
+        press(&mut h, s.options);
+        shoot(&mut h, &dir, &format!("health-options-{suffix}.png"));
+        press(&mut h, crate::i18n::strings().close);
+        h.state_mut()
+            .ops
+            .dialog_requests
+            .push((conn, crate::provision_ui::DialogRequest::BalanceLoad));
+        step_until(&mut h, "the advice", |h| {
+            h.state().balance.proposed().is_some()
+        });
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("balance-load-{suffix}.png"));
+        press(&mut h, crate::i18n::strings().cancel);
+        h.state_mut().inventory.open();
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("export-inventory-{suffix}.png"));
+        press(&mut h, crate::i18n::strings().cancel);
+    }
+}
+
+/// The backups' screenshots, light and dark: the jobs with their history,
+/// the wizard, the restore wizard and the scheduler's entry. Run as
+/// [`readme_screenshots`], with `backup_screenshots` as the filter.
+#[test]
+#[ignore = "writes screenshots to REXEN_SCREENSHOTS_DIR (mock server only)"]
+fn backup_screenshots() {
+    use super::backup::{Folders, job};
+    use crate::backup_strings::backup_strings;
+    use xen_core::backup::{self, CONFIG_FILE, Jobs, Mode, STATE_FILE};
+
+    let dir =
+        PathBuf::from(std::env::var("REXEN_SCREENSHOTS_DIR").expect("set REXEN_SCREENSHOTS_DIR"));
+    std::fs::create_dir_all(&dir).expect("the screenshot folder");
+    let runtime = runtime();
+    let folders = Folders::new();
+    let server = runtime.block_on(MockServer::start(false));
+    server.set_task_timing(1, Duration::from_millis(10));
+    server.set_xva_blocks(1 << 20, 24);
+    let nightly = job(&server, &folders.to());
+    let mut weekly = nightly.clone();
+    weekly.name = "weekly-archive".into();
+    weekly.mode = Mode::Full;
+    weekly.schedule.every = backup::Every::Week;
+    weekly.schedule.days = vec![backup::Day::Sun];
+    weekly
+        .vms
+        .push("0b0b0b0b-0000-4000-8000-000000000001".into());
+    let mut broken = nightly.clone();
+    broken.name = "lab-templates".into();
+    broken.vms.push("retired-01".into());
+    broken.enabled = false;
+    Jobs {
+        jobs: vec![nightly.clone(), weekly, broken],
+    }
+    .save(&folders.config().join(CONFIG_FILE))
+    .unwrap();
+    // The runs, made without the window.
+    let store = folders.store();
+    let config = folders.config();
+    let size = SIZE;
+    let handle = runtime.handle().clone();
+    let mut h = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(SCALE)
+        .with_render_cursor(false)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let options = BackendOptions {
+                originator: "rexen-readme-screenshots".into(),
+                updates_auto_check: false,
+                store,
+                ..Default::default()
+            };
+            XenAdminApp::new(BackendHandle::spawn(
+                &handle,
+                options,
+                Arc::new(move || ctx.request_repaint()),
+            ))
+            .with_backups(crate::backup_ui::BackupUi::new(Some(config)))
+        });
+    let s = backup_strings();
+    set_theme(&mut h, ThemeSetting::Light);
+    connect_through_dialog(&mut h, &server.address(), xapi_mock::PASSWORD);
+    step_until(&mut h, "tree", |h| {
+        h.query_by_label("Lab Pool").is_some() && first_conn(h).is_some_and(|c| c.rbac.is_some())
+    });
+    let conn = first_conn(&h).unwrap();
+    let jobs = Jobs::load(&folders.config().join(CONFIG_FILE))
+        .unwrap()
+        .jobs;
+    for (i, job) in [&jobs[0], &jobs[0], &jobs[1], &jobs[2], &jobs[0]]
+        .into_iter()
+        .enumerate()
+    {
+        server.write_vdi("OpaqueRef:vdi-db-root", i as u64, 0x40 + i as u8);
+        h.state().backend.send(Command::Action {
+            connection: conn.id,
+            request: xen_core::ActionRequest::RunBackup(Box::new(job.clone())),
+        });
+        step_until(&mut h, "the run", |h| {
+            let state = h.state().backend.state();
+            let ended = |o: &&Arc<xen_core::Operation>| {
+                matches!(o.kind, xen_core::OperationKind::Backup(_)) && !o.is_running()
+            };
+            state.operations.iter().filter(ended).count() == i + 1
+        });
+    }
+    assert!(folders.config().join(STATE_FILE).is_file());
+    for (theme, suffix) in [(ThemeSetting::Light, "light"), (ThemeSetting::Dark, "dark")] {
+        set_theme(&mut h, theme);
+        h.state_mut().events_open = false;
+        h.state_mut().backup.open_manage();
+        settle(&mut h);
+        h.get_all_by_label("[+] 1 of 1 VMs").next().unwrap().click();
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("backups-{suffix}.png"));
+        press(&mut h, s.button_schedule);
+        shoot(&mut h, &dir, &format!("backup-schedule-{suffix}.png"));
+        press(&mut h, s.button_close);
+        press(&mut h, s.button_properties);
+        for (page, name) in [
+            (s.page_vms, "vms"),
+            (s.page_mode, "mode"),
+            (s.page_destination, "destination"),
+            (s.page_schedule, "when"),
+        ] {
+            press(&mut h, page);
+            shoot(&mut h, &dir, &format!("backup-job-{name}-{suffix}.png"));
+        }
+        press(&mut h, s.cancel);
+        press(&mut h, s.button_restore);
+        step_until(&mut h, "the points", |h| shows(h, s.point_complete));
+        shoot(&mut h, &dir, &format!("restore-source-{suffix}.png"));
+        press(&mut h, crate::net_strings::net_strings().cancel);
+        press(&mut h, s.button_close);
+    }
+}
+
+/// Import from VMware's screenshots, light and dark: the certificate, the
+/// list of VMs, the options, the summary, the question after a failure and
+/// the results. Run as [`readme_screenshots`], with `vmware_screenshots` as
+/// the filter.
+#[test]
+#[ignore = "writes screenshots to REXEN_SCREENSHOTS_DIR (mock server only)"]
+fn vmware_screenshots() {
+    use super::vmware::{add_windows_template, log_in, to_summary, wizard};
+    use crate::vmware_strings::vmware_strings;
+    use vmware_import::mock::{MockInventory, MockVsphere};
+
+    let dir =
+        PathBuf::from(std::env::var("REXEN_SCREENSHOTS_DIR").expect("set REXEN_SCREENSHOTS_DIR"));
+    std::fs::create_dir_all(&dir).expect("the screenshot folder");
+    let runtime = runtime();
+    let (s, n) = (vmware_strings(), crate::net_strings::net_strings());
+    for (theme, suffix) in [(ThemeSetting::Light, "light"), (ThemeSetting::Dark, "dark")] {
+        let server = runtime.block_on(MockServer::start(false));
+        add_windows_template(&server);
+        server.set_task_timing(1, Duration::from_millis(10));
+        let vsphere = runtime.block_on(MockVsphere::start(MockInventory::vcenter_lab()));
+        let mut h = screenshot_harness(&runtime);
+        connect_through_dialog(&mut h, &server.address(), xapi_mock::PASSWORD);
+        step_until(&mut h, "tree", |h| shows(h, "Lab Pool"));
+        set_theme(&mut h, theme);
+        let shot = |h: &mut Harness<'_, XenAdminApp>, name: &str| {
+            shoot(h, &dir, &format!("vmware-{name}-{suffix}.png"));
+        };
+        log_in(&mut h, &vsphere, |h| shot(h, "source"));
+        wizard(&mut h).ticked = {
+            let source = wizard(&mut h).source.clone().unwrap();
+            let vms = source.inventory().vms.iter();
+            vms.filter(|v| ["accounting", "db"].contains(&v.name.as_str()))
+                .map(|v| v.moref.clone())
+                .collect()
+        };
+        settle(&mut h);
+        shot(&mut h, "vms");
+        wizard(&mut h).ticked.clear();
+        to_summary(&mut h, &["accounting", "web"]);
+        shot(&mut h, "summary");
+        for page in ["options", "network", "storage"] {
+            press(&mut h, n.previous);
+            shot(&mut h, page);
+        }
+        for _ in 0..3 {
+            press(&mut h, n.next);
+        }
+        server.fail_method("VTPM.create", Some(("INTERNAL_ERROR", &["no vTPM"])));
+        press(&mut h, s.import);
+        step_until(&mut h, "the question", |h| shows(h, s.question_yes));
+        settle(&mut h);
+        shot(&mut h, "question");
+        press(&mut h, s.question_yes);
+        step_until(&mut h, "the end", |h| shows(h, s.results_title));
+        settle(&mut h);
+        shot(&mut h, "results");
+        press(&mut h, s.close);
+    }
+}

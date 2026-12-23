@@ -127,7 +127,7 @@ pub fn translated(table: &TableInfo, key: &str) -> Option<&'static str> {
 }
 
 /// Every table of the console, in catalogue order.
-pub fn tables() -> [&'static TableInfo; 22] {
+pub fn tables() -> [&'static TableInfo; 28] {
     [
         &crate::i18n::TABLE,
         &crate::ops_strings::TABLE,
@@ -140,6 +140,8 @@ pub fn tables() -> [&'static TableInfo; 22] {
         &crate::ha_strings::TABLE,
         &crate::xva_strings::TABLE,
         &crate::ovf_strings::TABLE,
+        &crate::disk_strings::TABLE,
+        &crate::vmware_strings::TABLE,
         &crate::cpm_strings::TABLE,
         &crate::vapp_strings::TABLE,
         &crate::vmss_strings::TABLE,
@@ -148,6 +150,10 @@ pub fn tables() -> [&'static TableInfo; 22] {
         &crate::dev_strings::TABLE,
         &crate::update_strings::TABLE,
         &crate::host_updates_strings::TABLE,
+        &crate::mcp_strings::TABLE,
+        &crate::health_strings::TABLE,
+        &crate::backup_strings::TABLE,
+        &crate::health_strings::CHECK_TEXTS,
         &ERRORS,
         &MESSAGE_NAMES,
         &MESSAGE_BODIES,

@@ -183,6 +183,32 @@ pub enum Command {
         connection: ConnectionId,
         link: crate::search_metrics::MetricsLink,
     },
+    /// Measure the load and clocks of a connection's hosts until the
+    /// [`HealthHandle`](crate::health_run::HealthHandle) paired with `link`
+    /// is dropped.
+    WatchLoad {
+        connection: ConnectionId,
+        link: crate::health_run::HealthLink,
+    },
+    /// Log in to a vSphere server and list its VMs, for the
+    /// [`SourceHandle`](crate::vmware_run::SourceHandle) paired with `link`.
+    ConnectVmware {
+        target: crate::vmware_run::SourceTarget,
+        link: crate::vmware_run::SourceLink,
+    },
+    /// Options > Health: the thresholds and which checks run.
+    SetHealthOptions(Box<crate::health::HealthSettings>),
+    /// Hide a check's findings on one object, or show them again.
+    IgnoreFinding {
+        check: crate::health::Check,
+        uuid: String,
+        name: String,
+        ignore: bool,
+    },
+    /// Remember since when the conditions without a date on the server
+    /// hold in this connection's pool
+    /// ([`HealthSettings::note_seen`](crate::health::HealthSettings::note_seen)).
+    NoteHealthSeen { connection: ConnectionId },
     /// New Pool (`CreatePoolAction`): the server of `coordinator` becomes
     /// the coordinator of pool `name`, and the servers of `members` join it.
     NewPool {
@@ -205,6 +231,9 @@ pub enum Command {
     /// Ask every live server of `connection` for its pending updates
     /// (Check Now); the answers appear in [`ConnectionView::updates`].
     CheckHostUpdates { connection: ConnectionId },
+    /// Verify Backup: hash the files of the restore point in this folder,
+    /// and of those it builds on, against their manifests.
+    VerifyBackup { dir: std::path::PathBuf },
     /// Drop finished entries from the operation history.
     ClearFinishedOperations,
     /// Change and save the preferences.
@@ -250,6 +279,27 @@ impl ConnectionError {
                     )
             }
             _ => true,
+        }
+    }
+
+    /// The error as English text, for processes without a window (no
+    /// secret: XAPI errors carry codes and parameters, never the password,
+    /// and session references are redacted by the client).
+    pub fn describe(&self) -> String {
+        match self {
+            Self::CertificateRejected => "certificate not trusted".into(),
+            Self::PasswordRequired => format!(
+                "no saved password for this server (save it with `{} --add-server` or Remember password in the window)",
+                crate::branding::BINARY_NAME
+            ),
+            Self::PasswordUnavailable(e) => {
+                format!("the saved password could not be read from the keyring: {e}")
+            }
+            Self::Connect(e) => format!("could not connect: {e}"),
+            Self::Unsupported(e) => format!("unsupported server: {e}"),
+            Self::AlreadyConnected { existing } => format!("already connected as {existing}"),
+            Self::TooManyRedirects => "too many pool coordinator redirects".into(),
+            Self::Lost(e) => format!("connection lost: {e}"),
         }
     }
 
@@ -507,6 +557,8 @@ pub struct BackendOptions {
     /// says it is busy (Xen Orchestra: 2 s, 10 times).
     pub updates_busy_retry: Duration,
     pub updates_busy_tries: u32,
+    /// How long a restore test waits for the guest agent.
+    pub backup_agent_timeout: Duration,
     /// Faults injected into transfers, for tests.
     #[doc(hidden)]
     pub transfer_faults: crate::xva_run::TransferFaults,
@@ -541,6 +593,7 @@ impl Default for BackendOptions {
             updates_auto_check_delay: Duration::from_secs(10),
             updates_busy_retry: Duration::from_secs(2),
             updates_busy_tries: 10,
+            backup_agent_timeout: Duration::from_secs(600),
             transfer_faults: crate::xva_run::TransferFaults::default(),
         }
     }
@@ -586,6 +639,7 @@ impl BackendHandle {
             commands: commands.downgrade(),
             credentials: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            vmware: crate::vmware_run::OpenSources::default(),
             transfers: Mutex::new(HashMap::new()),
             options,
         });
@@ -670,6 +724,8 @@ pub(crate) struct Shared {
     sessions: Mutex<HashMap<ConnectionId, SessionSlot>>,
     /// The XVA transfers running: their cancel buttons and wizard ends.
     transfers: Mutex<HashMap<OperationId, crate::xva_run::TransferControl>>,
+    /// The vSphere servers logged in to.
+    pub(crate) vmware: crate::vmware_run::OpenSources,
     pub(crate) options: BackendOptions,
 }
 
@@ -940,6 +996,7 @@ impl Shared {
             status: OperationStatus::Running,
             progress: None,
             task: None,
+            cancellable: false,
             object: None,
             step: None,
             elevated_as: None,
@@ -1153,11 +1210,17 @@ async fn run(shared: Arc<Shared>, mut commands: mpsc::UnboundedReceiver<Command>
             Command::CancelOperation { operation } => {
                 shared.cancel_transfer(operation);
                 let state = shared.state();
-                // An update run stops between steps (the flag above): its
+                // An update or balancing run stops between steps (the flag
+                // above): its
                 // current task is never cut short.
                 let target = state
                     .operation(operation)
-                    .filter(|op| !matches!(op.kind, OperationKind::HostUpdates(_)))
+                    .filter(|op| {
+                        !matches!(
+                            op.kind,
+                            OperationKind::HostUpdates(_) | OperationKind::Balance { .. }
+                        )
+                    })
                     .and_then(|op| Some((op.connection?, op.task.clone()?)));
                 if let Some((connection, task)) = target
                     && let Some(session) =
@@ -1165,6 +1228,9 @@ async fn run(shared: Arc<Shared>, mut commands: mpsc::UnboundedReceiver<Command>
                 {
                     operations::cancel_task(&shared, connection, session, task, false);
                 }
+            }
+            Command::VerifyBackup { dir } => {
+                crate::backup_run::start_verify(&shared, dir);
             }
             Command::FinishImport { operation, finish } => {
                 shared.finish_import(operation, finish);
@@ -1218,6 +1284,58 @@ async fn run(shared: Arc<Shared>, mut commands: mpsc::UnboundedReceiver<Command>
                 }
                 None => tracing::debug!("search metrics ignored: no such connection"),
             },
+            Command::WatchLoad { connection, link } => match active.get(&connection) {
+                Some(c) => {
+                    let env = crate::performance::PerfEnv {
+                        shared: shared.clone(),
+                        connection,
+                        session: c.session.clone(),
+                    };
+                    tokio::spawn(crate::health_run::run(env, link));
+                }
+                None => tracing::debug!("load watch ignored: no such connection"),
+            },
+            Command::ConnectVmware { target, link } => {
+                tokio::spawn(crate::vmware_run::connect(shared.clone(), target, link));
+            }
+            Command::SetHealthOptions(edited) => {
+                let settings = shared
+                    .store()
+                    .update_settings(|s| s.health.set_options(&edited));
+                shared.publish_settings(settings);
+            }
+            Command::IgnoreFinding {
+                check,
+                uuid,
+                name,
+                ignore,
+            } => {
+                let settings = shared.store().update_settings(|s| {
+                    if ignore {
+                        s.health.ignore(check, &uuid, &name);
+                    } else {
+                        s.health.restore(check, &uuid);
+                    }
+                });
+                shared.publish_settings(settings);
+            }
+            Command::NoteHealthSeen { connection } => {
+                let state = shared.state();
+                // Computed again here: the UI may have asked twice.
+                let seen = state
+                    .connection(connection)
+                    .filter(|c| c.status.is_connected())
+                    .and_then(|c| {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
+                        state.settings.health.note_seen(&c.model, now)
+                    });
+                if let Some(seen) = seen {
+                    let settings = shared.store().update_settings(|s| s.health.seen = seen);
+                    shared.publish_settings(settings);
+                }
+            }
             Command::NewPool {
                 coordinator,
                 members,
@@ -1267,13 +1385,13 @@ async fn run(shared: Arc<Shared>, mut commands: mpsc::UnboundedReceiver<Command>
                 shared.publish_settings(settings);
             }
             Command::Shutdown { done } => {
-                close_all(&mut active).await;
+                tokio::join!(close_all(&mut active), shared.close_vmware());
                 let _ = done.send(());
                 return;
             }
         }
     }
-    close_all(&mut active).await;
+    tokio::join!(close_all(&mut active), shared.close_vmware());
 }
 
 async fn close_all(active: &mut HashMap<ConnectionId, ActiveConnection>) {

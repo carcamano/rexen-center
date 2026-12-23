@@ -94,6 +94,11 @@ impl PathRow {
     }
 }
 
+/// Asks where to save a file, suggesting `name`; `None` when cancelled.
+pub fn save_as(name: &str, filters: Vec<Filter>) -> Option<PathBuf> {
+    choose(name, Pick::Save(filters))
+}
+
 /// Asks for a path; `None` when the dialog is cancelled.
 fn choose(current: &str, pick: Pick) -> Option<PathBuf> {
     #[cfg(test)]
@@ -175,7 +180,8 @@ pub fn import_filters() -> Vec<Filter> {
         Filter {
             name: s.filter_import_all,
             extensions: &[
-                "ovf", "ova", "gz", "vhd", "vmdk", "img", "raw", "iso", "xva",
+                "ovf", "ova", "gz", "vhd", "vmdk", "vhdx", "qcow2", "qcow", "img", "raw", "iso",
+                "xva",
             ],
         },
         Filter {
@@ -184,7 +190,7 @@ pub fn import_filters() -> Vec<Filter> {
         },
         Filter {
             name: s.filter_disk_images,
-            extensions: &["vhd", "vmdk", "img", "raw", "iso"],
+            extensions: &["vhd", "vmdk", "vhdx", "qcow2", "qcow", "img", "raw", "iso"],
         },
         Filter {
             name: s.filter_xva,

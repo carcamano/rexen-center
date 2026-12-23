@@ -106,6 +106,44 @@ pub enum OperationKind {
     Device(DeviceKind),
     /// Installing server updates (this console's own).
     HostUpdates(UpdatesKind),
+    /// Balancing the load of `pool`: `count` migrations, one at a time.
+    Balance { pool: String, count: usize },
+    /// A backup job's run, a restore, a check ([`crate::backup_run`]).
+    Backup(BackupKind),
+    /// "Importing {count} VMs from VMware {address} to '{pool}'".
+    ImportVmware {
+        address: String,
+        pool: String,
+        count: usize,
+    },
+}
+
+/// The history entry of a backup operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupKind {
+    /// "Backing up the VMs of job '{job}' on '{pool}'".
+    Run { job: String, pool: String },
+    /// "Restoring VM '{vm}' to '{pool}'".
+    Restore { vm: String, pool: String },
+    /// "Testing the backup '{point}' of VM '{vm}'".
+    Test { vm: String, point: String },
+    /// "Verifying the backup '{point}' of VM '{vm}'".
+    Verify { vm: String, point: String },
+}
+
+/// What a backup operation is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupStep {
+    /// The VMs being backed up, with their percentage; how many are done.
+    Vms {
+        current: Vec<(String, u32)>,
+        done: usize,
+        count: usize,
+    },
+    /// Hashing a file.
+    Checking { file: String },
+    /// The restored VM is starting, or its guest agent is awaited.
+    Testing { vm: String, waiting_for_agent: bool },
 }
 
 /// The history entry of a server update operation; `pool` is the pool's
@@ -678,6 +716,8 @@ pub enum OperationStep {
     ExpandingFile { file: String },
     /// OVF import: "Preparing VDI for '{disk}'...".
     PreparingVdi { disk: String },
+    /// A VMDK, VHDX or qcow2 disk is read to find its data.
+    ReadingDisk { file: String },
     /// OVF import: "Importing '{file}' ({index} of {count})...".
     ImportingDisk {
         file: String,
@@ -708,6 +748,25 @@ pub enum OperationStep {
     StartingVApp { name: String },
     /// A step of a server update operation.
     Update(UpdateStep),
+    /// "Migrating '{vm}' to '{host}' ({index} of {count})".
+    BalancingMove {
+        vm: String,
+        host: String,
+        index: usize,
+        count: usize,
+    },
+    /// A step of a backup operation.
+    Backup(BackupStep),
+    /// Import from VMware: the VMs being copied, with their percentage; how
+    /// many are done.
+    ImportingVmware {
+        current: Vec<(String, u32)>,
+        done: usize,
+        count: usize,
+    },
+    /// Import from VMware: `vm` failed, and the wizard asks whether to go
+    /// on.
+    VmwareQuestion { vm: String },
 }
 
 /// How an operation ended (or that it has not).
@@ -752,6 +811,8 @@ pub struct Operation {
     /// The XAPI task behind it, once started (kept after it ends so the UI
     /// can tell it apart from other clients' tasks).
     pub task: Option<Ref<Task>>,
+    /// It can be cancelled on this side, with or without a task.
+    pub cancellable: bool,
     /// The object it works on.
     pub object: Option<OperationObject>,
     /// What it is doing now.
@@ -777,9 +838,10 @@ impl Operation {
         matches!(self.status, OperationStatus::Running)
     }
 
-    /// Whether it can be cancelled now (a running server task).
+    /// Whether it can be cancelled now (a running server task, or work of
+    /// this side that can stop).
     pub fn can_cancel(&self) -> bool {
-        self.is_running() && self.task.is_some()
+        self.is_running() && (self.cancellable || self.task.is_some())
     }
 }
 
@@ -881,6 +943,47 @@ pub fn operation_kind(model: &ConnectionModel, request: &ActionRequest) -> Opera
                 }
                 ActionRequest::InstallUpdates(_) => UpdatesKind::Install { pool },
                 _ => UpdatesKind::Discard { pool },
+            })
+        }
+        ActionRequest::Balance { moves } => OperationKind::Balance {
+            pool: model
+                .pool()
+                .map(|(_, p)| objects::pool_name(model, p))
+                .unwrap_or_default(),
+            count: moves.len(),
+        },
+        ActionRequest::ImportVmware(spec) => OperationKind::ImportVmware {
+            address: spec.source.address().to_owned(),
+            pool: model
+                .pool()
+                .map(|(_, p)| objects::pool_name(model, p))
+                .unwrap_or_default(),
+            count: spec.vms.len(),
+        },
+        ActionRequest::RunBackup(_)
+        | ActionRequest::RestoreBackup(_)
+        | ActionRequest::TestBackup { .. } => {
+            let pool = model
+                .pool()
+                .map(|(_, p)| objects::pool_name(model, p))
+                .unwrap_or_default();
+            OperationKind::Backup(match request {
+                ActionRequest::RunBackup(job) => BackupKind::Run {
+                    job: job.name.clone(),
+                    pool,
+                },
+                ActionRequest::RestoreBackup(spec) => BackupKind::Restore {
+                    vm: spec.vm_name.clone(),
+                    pool,
+                },
+                ActionRequest::TestBackup { point, vm_name, .. } => BackupKind::Test {
+                    vm: vm_name.clone(),
+                    point: point
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                },
+                _ => unreachable!("matched above"),
             })
         }
         ActionRequest::Device(r) => OperationKind::Device(device_kind(model, r)),
@@ -1555,6 +1658,11 @@ fn request_object(model: &ConnectionModel, request: &ActionRequest) -> Option<Op
         | ActionRequest::DrDestroyVApps { .. }
         | ActionRequest::InstallUpdates(_)
         | ActionRequest::DiscardRollingUpdate { .. }
+        | ActionRequest::Balance { .. }
+        | ActionRequest::RunBackup(_)
+        | ActionRequest::RestoreBackup(_)
+        | ActionRequest::TestBackup { .. }
+        | ActionRequest::ImportVmware(_)
         | ActionRequest::Org(_) => None,
         ActionRequest::Device(r) => {
             return r.vm().map(|vm| OperationObject::Vm(vm.clone()));
@@ -1702,6 +1810,15 @@ pub(crate) fn start_action_with(
             }
             request if request.is_host_updates() => {
                 crate::host_updates_run::run(&shared, connection, op, &session, request).await
+            }
+            ActionRequest::Balance { moves } => {
+                crate::balance_run::run(&shared, connection, op, &session, moves).await
+            }
+            ActionRequest::ImportVmware(spec) => {
+                crate::vmware_run::run(&shared, connection, op, &session, spec).await
+            }
+            request if request.is_backup() => {
+                crate::backup_run::run(&shared, connection, op, &session, request).await
             }
             request if request.is_ha() || request.is_ad() => {
                 crate::ha_run::run(&shared, connection, op, &session, request).await
@@ -2174,7 +2291,12 @@ pub(crate) fn cancel_task(
     });
 }
 
-fn set_busy(shared: &Shared, connection: ConnectionId, object: &OperationObject, busy: bool) {
+pub(crate) fn set_busy(
+    shared: &Shared,
+    connection: ConnectionId,
+    object: &OperationObject,
+    busy: bool,
+) {
     fn toggle<T: Clone + Eq + std::hash::Hash>(set: &mut Arc<HashSet<T>>, item: &T, busy: bool) {
         let mut next = HashSet::clone(set);
         if busy {
@@ -2325,7 +2447,7 @@ pub(crate) fn task_error(error_info: Vec<String>) -> xapi::Error {
 
 /// A read-only question asked before an operation, whose answer the UI
 /// shows next to the choices.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Precheck {
     /// `VM.assert_can_boot_here` on each host (the Start on / Resume on /
     /// Migrate to Server submenus).
@@ -2410,6 +2532,11 @@ pub enum Precheck {
     /// The Install Updates wizard's questions: `check_update` on every
     /// live server and, with `rolling`, the VMs that cannot leave each.
     HostUpdates { rolling: bool },
+    /// The balancing advisor's plan, each move checked with
+    /// `VM.assert_can_boot_here`.
+    Balance {
+        input: Box<crate::balance_run::BalanceInput>,
+    },
 }
 
 /// A VM that keeps a host from entering maintenance mode, and why (an
@@ -2450,6 +2577,7 @@ pub enum PrecheckResult {
     PossibleHosts(Result<Vec<Ref<Host>>, Arc<xapi::Error>>),
     RdpAddress(Option<String>),
     HostUpdates(crate::host_updates::Prechecks),
+    Balance(Result<crate::balance::Plan, Arc<xapi::Error>>),
 }
 
 pub(crate) fn run_precheck(
@@ -2615,6 +2743,11 @@ pub(crate) fn run_precheck(
             ),
             Precheck::HostUpdates { rolling } => PrecheckResult::HostUpdates(
                 crate::host_updates_run::prechecks(&shared, &session, connection, rolling).await,
+            ),
+            Precheck::Balance { input } => PrecheckResult::Balance(
+                crate::balance_run::recommend(&session, &input)
+                    .await
+                    .map_err(Arc::new),
             ),
         };
         shared.notify(Notification::Precheck {

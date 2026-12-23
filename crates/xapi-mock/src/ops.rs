@@ -100,6 +100,9 @@ pub(crate) const ROLES: &[&str] = &[
 const PERMISSIONS: &[(&str, &str)] = &[
     ("task.destroy", "read-only"),
     ("task.cancel", "read-only"),
+    ("task.create", "read-only"),
+    ("vm.create", "vm-admin"),
+    ("vm.set_bios_strings", "vm-admin"),
     ("vm.assert_can_boot_here", "read-only"),
     ("host.get_vms_which_prevent_evacuation", "read-only"),
     ("vm.start", "vm-operator"),
@@ -699,6 +702,9 @@ impl Db {
             "start_on" | "resume_on" | "pool_migrate" => {
                 let host = str_param(params, 2).to_owned();
                 self.host_usable(&host)?;
+                if call == "pool_migrate" {
+                    self.health.may_boot(&vm, &host)?;
+                }
                 if call == "pool_migrate"
                     && rec.get("resident_on").and_then(Value::as_str) == Some(host.as_str())
                 {
@@ -997,6 +1003,7 @@ impl Db {
         if self.rec("vm", vm).is_none() {
             return api_error("HANDLE_INVALID", &["VM", vm]);
         }
+        self.health.may_boot(vm, host)?;
         self.host_usable(host).map(|()| json!(""))
     }
 }

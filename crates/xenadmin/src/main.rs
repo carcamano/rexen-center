@@ -26,6 +26,9 @@ mod about;
 mod ad_ui;
 mod alerts_view;
 mod app;
+mod backup_strings;
+mod backup_ui;
+mod balance_ui;
 mod branding;
 mod cli;
 mod console_keys;
@@ -34,6 +37,7 @@ mod controls;
 mod cpm_strings;
 mod dev_strings;
 mod dev_ui;
+mod disk_strings;
 mod dr_strings;
 mod dr_ui;
 mod events;
@@ -41,14 +45,19 @@ mod file_dialog;
 mod friendly_errors;
 mod ha_strings;
 mod ha_ui;
+mod health_strings;
+mod health_ui;
 mod host_updates_strings;
 mod host_updates_ui;
 mod i18n;
 mod icons;
+mod inventory_ui;
 mod locale;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+mod mcp_strings;
+mod mcp_ui;
 mod menu_bar;
 mod message_names;
 mod migrate_ui;
@@ -85,6 +94,8 @@ mod vapp_strings;
 mod vapp_ui;
 mod vmss_strings;
 mod vmss_ui;
+mod vmware_strings;
+mod vmware_ui;
 mod window_frame;
 mod xva_strings;
 mod xva_ui;
@@ -121,16 +132,28 @@ fn main() -> eframe::Result<()> {
     let service = keyring_service();
     // Before logging starts: the log folder would create the new folder.
     let migration = migrate_legacy(paths.as_ref(), &service);
-    if let cli::Cli::Mcp { config } = command {
-        std::process::exit(run_mcp(paths, config, migration));
+    if let cli::Cli::Mcp { config, http } = command {
+        std::process::exit(run_mcp(paths, config, http, migration));
+    }
+    if let cli::Cli::Backup(options) = command {
+        std::process::exit(run_backup(paths, options, migration));
     }
     let _log_guard = logging::init(paths.as_ref(), branding::APP_ID);
     report_migration(migration);
+    if let cli::Cli::McpToken { rotate } = command {
+        std::process::exit(mcp_token(service, rotate));
+    }
     // `update.toml`: the last update check and the skipped version.
     let update_state = paths
         .as_ref()
         .map(|p| xen_update::state::state_file(&p.dir));
 
+    // Where an MCP server (`--mcp`) leaves the requests this window
+    // answers.
+    let approvals = paths
+        .as_ref()
+        .map(|p| xen_mcp::approval::Approvals::in_config_dir(&p.dir));
+    let backups = backup_ui::BackupUi::new(paths.as_ref().map(|p| p.dir.clone()));
     let store = match paths {
         Some(paths) => {
             tracing::info!(dir = %paths.dir.display(), location = ?paths.location, "configuration");
@@ -203,9 +226,16 @@ fn main() -> eframe::Result<()> {
                 handle.clone(),
                 move || repaint.request_repaint(),
             );
-            let app = app::XenAdminApp::new(backend)
+            let mut app = app::XenAdminApp::new(backend)
                 .with_window_frame(window_frame)
+                .with_backups(backups)
                 .with_updates(update_ui::UpdateUi::new(updater, updates.1));
+            if let Some(approvals) = approvals {
+                app = app.with_mcp_approvals(mcp_ui::McpApprovalUi::new(
+                    approvals,
+                    Some(cc.egui_ctx.clone()),
+                ));
+            }
             Ok(Box::new(macos_app(app, cc, unified_title_bar)))
         }),
     );
@@ -322,11 +352,35 @@ fn report_migration(migration: Option<Result<Migrated, String>>) {
     }
 }
 
-/// `--mcp`: the MCP server on stdin/stdout, with the saved servers, pins
-/// and keyring read only; returns the exit code.
+/// `--mcp-token`: prints the bearer token of the MCP server's HTTP
+/// transport, making one if there is none (or replacing it); returns the
+/// exit code.
+fn mcp_token(service: String, rotate: bool) -> i32 {
+    let store = xen_mcp::token::TokenStore::new(Arc::new(KeyringSecretStore::new(service)));
+    let token = if rotate {
+        store.rotate()
+    } else {
+        store.load_or_create()
+    };
+    match token {
+        Ok(token) => {
+            println!("{token}");
+            0
+        }
+        Err(e) => {
+            eprintln!("the MCP token is kept in the system's keyring, which cannot be used: {e}");
+            1
+        }
+    }
+}
+
+/// `--mcp`: the MCP server on stdin/stdout, or over HTTP on the address
+/// `http`, with the saved servers, pins and keyring read only (but for the
+/// HTTP token's entry); returns the exit code.
 fn run_mcp(
     paths: Option<ConfigPaths>,
     config: Option<std::path::PathBuf>,
+    http: Option<std::net::SocketAddr>,
     migration: Option<Result<Migrated, String>>,
 ) -> i32 {
     let _log_guard = logging::init(paths.as_ref(), &format!("{}-mcp", branding::APP_ID));
@@ -363,6 +417,8 @@ fn run_mcp(
     let secrets: Arc<dyn SecretStore> = Arc::new(xen_mcp::ReadOnlySecrets(
         KeyringSecretStore::new(keyring_service()),
     ));
+    // Where the running window answers approval requests.
+    let approvals = xen_mcp::approval::Approvals::in_config_dir(&paths.dir);
     let store = Arc::new(Store::open_read_only(paths, secrets));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -376,20 +432,95 @@ fn run_mcp(
             return 1;
         }
     };
-    let run = xen_mcp::run_stdio(
-        store,
-        branding::originator(),
-        config,
-        audit,
-        shutdown_signal(),
-    );
-    let code = match runtime.block_on(run) {
+    let originator = branding::originator();
+    let served = match http {
+        None => runtime
+            .block_on(xen_mcp::run_stdio(
+                store,
+                originator,
+                config,
+                audit,
+                Some(approvals),
+                shutdown_signal(),
+            ))
+            .map_err(|e| e.to_string()),
+        Some(address) => runtime.block_on(xen_mcp::run_http(
+            xen_mcp::HttpOptions {
+                address,
+                token: xen_mcp::token::TokenStore::new(Arc::new(KeyringSecretStore::new(
+                    keyring_service(),
+                ))),
+                ready: |url: &str| {
+                    tracing::info!(%url, "MCP over HTTP");
+                    eprintln!("MCP server listening on {url}");
+                },
+            },
+            store,
+            originator,
+            config,
+            audit,
+            Some(approvals),
+            shutdown_signal(),
+        )),
+    };
+    let code = match served {
         Ok(()) => 0,
         Err(e) => {
             tracing::error!(error = %e, "MCP transport");
+            eprintln!("the MCP server stopped: {e}");
             1
         }
     };
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    code
+}
+
+/// `--backup`: the backup jobs that are due, with the saved servers, pins
+/// and keyring read only; returns the exit code.
+fn run_backup(
+    paths: Option<ConfigPaths>,
+    asked: xen_core::backup_headless::Options,
+    migration: Option<Result<Migrated, String>>,
+) -> i32 {
+    let _log_guard = logging::init(paths.as_ref(), &format!("{}-backup", branding::APP_ID));
+    report_migration(migration);
+    let Some(paths) = paths else {
+        eprintln!("no configuration directory: the backup jobs need the saved servers");
+        return 2;
+    };
+    tracing::info!(dir = %paths.dir.display(), job = asked.job, "backup starting");
+    let secrets: Arc<dyn SecretStore> = Arc::new(xen_core::secrets::ReadOnlySecrets(
+        KeyringSecretStore::new(keyring_service()),
+    ));
+    let store = Arc::new(Store::open_read_only(paths, secrets));
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("xen-backup")
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to start the async runtime: {e}");
+            return 2;
+        }
+    };
+    let options = xen_core::BackendOptions {
+        originator: branding::originator(),
+        ..Default::default()
+    };
+    let code = runtime.block_on(xen_core::backup_headless::run(
+        store,
+        options,
+        asked,
+        shutdown_signal(),
+        |line| {
+            // A scheduler may have closed the pipe: not a reason to stop.
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "{line}");
+        },
+    ));
+    tracing::info!(code, "backup ended");
     runtime.shutdown_timeout(std::time::Duration::from_secs(5));
     code
 }
