@@ -1186,7 +1186,7 @@ fn vmware_screenshots() {
         connect_through_dialog(&mut h, &server.address(), xapi_mock::PASSWORD);
         step_until(&mut h, "tree", |h| shows(h, "Lab Pool"));
         set_theme(&mut h, theme);
-        let mut shot = |h: &mut Harness<'_, XenAdminApp>, name: &str| {
+        let shot = |h: &mut Harness<'_, XenAdminApp>, name: &str| {
             shoot(h, &dir, &format!("vmware-{name}-{suffix}.png"));
         };
         log_in(&mut h, &vsphere, |h| shot(h, "source"));
