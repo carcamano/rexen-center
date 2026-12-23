@@ -2,7 +2,8 @@
 //! to, the configuration and the audit log; and what every tool shares
 //! (arguments, finding a server and an object, the audit entry).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,8 +12,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use xapi::{Endpoint, Ref};
 use xen_core::branding;
 use xen_core::{
-    BackendHandle, BackendOptions, Command, ConnectionError, ConnectionId, ConnectionStatus,
-    ConnectionView, Notification,
+    BackendHandle, BackendOptions, Command, ConnectionId, ConnectionStatus, ConnectionView,
+    Notification, PrecheckResult,
 };
 
 use crate::audit::{AuditEntry, AuditLog, Outcome, redact, rfc3339};
@@ -24,6 +25,9 @@ use crate::config::{McpConfig, same_server};
 pub enum ToolError {
     /// A rule refused it before any call reached a server.
     Refused(String),
+    /// Refused because the operation is not offered in the object's
+    /// state now (a plan may defer this check to the step's turn).
+    NotOffered(String),
     /// Bad arguments or an unknown object.
     Invalid(String),
     /// The server is unreachable or the operation failed.
@@ -33,14 +37,14 @@ pub enum ToolError {
 impl ToolError {
     pub fn message(&self) -> String {
         match self {
-            Self::Refused(m) => format!("refused: {m}"),
+            Self::Refused(m) | Self::NotOffered(m) => format!("refused: {m}"),
             Self::Invalid(m) | Self::Failed(m) => m.clone(),
         }
     }
 
-    fn outcome(&self) -> Outcome {
+    pub(crate) fn outcome(&self) -> Outcome {
         match self {
-            Self::Refused(_) => Outcome::Refused,
+            Self::Refused(_) | Self::NotOffered(_) => Outcome::Refused,
             Self::Invalid(_) | Self::Failed(_) => Outcome::Error,
         }
     }
@@ -49,12 +53,46 @@ impl ToolError {
 pub type ToolResult = Result<Value, ToolError>;
 
 /// What a call resolved to, for the audit log.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Call {
     pub server: Option<String>,
     pub target: Option<Value>,
     /// The operation's end, for write tools.
     pub detail: Option<String>,
+    /// The outcome of a call that succeeded without changing anything (a
+    /// dry run).
+    pub outcome: Option<Outcome>,
+    /// The MCP client that made the call, for what the server asks it.
+    pub peer: Option<Arc<crate::protocol::Peer>>,
+    /// The session the call belongs to.
+    pub(crate) session: Arc<SessionState>,
+}
+
+/// What one MCP session gathers: its plans and the VMs it made. Sessions
+/// of the HTTP transport share the server but none of this.
+#[derive(Debug, Default)]
+pub(crate) struct SessionState {
+    pub(crate) plans: crate::plans::PlanStore,
+    /// UUIDs of the VMs this session made: allowed until it ends.
+    vms: Mutex<HashSet<String>>,
+}
+
+impl SessionState {
+    /// A VM this session made: the write tools may touch it until the
+    /// session ends.
+    pub(crate) fn allow(&self, uuid: &str) {
+        self.vms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(uuid.to_ascii_lowercase());
+    }
+
+    pub(crate) fn allows(&self, uuid: &str) -> bool {
+        self.vms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&uuid.to_ascii_lowercase())
+    }
 }
 
 /// A tool's arguments, with typed accessors that refuse wrong types and
@@ -144,6 +182,8 @@ pub struct Timings {
     pub connect_wait: Duration,
     pub operation_timeout: Duration,
     pub performance_wait: Duration,
+    /// How long a change waits for the person's approval.
+    pub approval_wait: Duration,
     /// How long a finished operation waits for the cache to show its
     /// effect before answering.
     pub settle_wait: Duration,
@@ -155,6 +195,7 @@ impl Timings {
             connect_wait: Duration::from_secs(config.connect_wait_seconds),
             operation_timeout: Duration::from_secs(config.operation_timeout_seconds),
             performance_wait: Duration::from_secs(config.performance_wait_seconds),
+            approval_wait: Duration::from_secs(config.approval_wait_seconds),
             settle_wait: Duration::from_secs(30),
         }
     }
@@ -162,6 +203,8 @@ impl Timings {
 
 /// The MCP server: one backend, its connections, the rules and the log.
 pub struct McpServer {
+    /// Where the backup jobs are.
+    pub(crate) config_dir: Option<std::path::PathBuf>,
     pub(crate) backend: BackendHandle,
     pub(crate) config: McpConfig,
     pub(crate) slots: Vec<Slot>,
@@ -172,6 +215,14 @@ pub struct McpServer {
     problems: Mutex<HashMap<String, String>>,
     pub(crate) audit: AuditLog,
     pub(crate) timings: Timings,
+    /// Numbers the plans and approvals of every session, so that no two
+    /// share an id.
+    plan_numbers: AtomicU64,
+    /// Where the window's approvals are exchanged (`approval = "window"`).
+    pub(crate) approvals: Option<crate::approval::Approvals>,
+    /// Questions the backend has not answered yet, by their number.
+    prechecks: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<PrecheckResult>>>,
+    pub(crate) precheck_numbers: AtomicU64,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -187,13 +238,21 @@ impl McpServer {
     /// saved servers `config` selects, with their saved passwords. Only
     /// pinned certificates are accepted: an unknown or changed one is
     /// refused (trust it once in the window first).
-    pub async fn start(
+    pub async fn start(options: BackendOptions, config: McpConfig, audit: AuditLog) -> Arc<Self> {
+        Self::start_with(options, config, audit, None).await
+    }
+
+    /// [`McpServer::start`], with the folder where the window's approvals
+    /// are exchanged (`approval = "window"` is refused without one).
+    pub async fn start_with(
         mut options: BackendOptions,
         config: McpConfig,
         audit: AuditLog,
+        approvals: Option<crate::approval::Approvals>,
     ) -> Arc<Self> {
         options.restore_connections = false;
         let settings = options.store.settings();
+        let config_dir = options.store.paths().map(|p| p.dir.clone());
         let mut backend =
             BackendHandle::spawn(&tokio::runtime::Handle::current(), options, Arc::new(|| {}));
         let notifications = backend.take_notifications();
@@ -214,14 +273,26 @@ impl McpServer {
             })
             .collect();
         let timings = Timings::of(&config);
+        if config.writes.enabled
+            && config.writes.approval == crate::config::Approval::Window
+            && let Some(folder) = &approvals
+            && let Err(e) = folder.prepare()
+        {
+            tracing::warn!(error = %e, dir = %folder.dir().display(), "cannot make the approvals folder");
+        }
         let server = Arc::new(Self {
             backend,
+            config_dir,
             config,
             slots,
             unknown,
             problems: Mutex::new(HashMap::new()),
             audit,
             timings,
+            plan_numbers: AtomicU64::new(1),
+            approvals,
+            prechecks: Mutex::new(HashMap::new()),
+            precheck_numbers: AtomicU64::new(1),
         });
         tokio::spawn(pump(Arc::downgrade(&server), notifications));
         for slot in &server.slots {
@@ -258,6 +329,14 @@ impl McpServer {
         }
     }
 
+    pub(crate) fn prechecks(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<u64, tokio::sync::oneshot::Sender<PrecheckResult>>> {
+        self.prechecks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn set_problem(&self, server: &str, text: String) {
         self.problems
             .lock()
@@ -284,6 +363,11 @@ impl McpServer {
     /// Whether the write tools are switched on.
     pub fn writes_enabled(&self) -> bool {
         self.config.writes.enabled
+    }
+
+    /// The next plan or approval number.
+    pub(crate) fn plan_number(&self) -> u64 {
+        self.plan_numbers.fetch_add(1, Ordering::Relaxed)
     }
 
     /// The slot's connection as last published.
@@ -326,6 +410,26 @@ impl McpServer {
             "enabled": self.config.writes.enabled,
             "allow": self.config.allowed_for(&addresses).unwrap_or_default(),
         });
+        if !self.config.writes.legacy() {
+            let writes = &self.config.writes;
+            out["writes"]["groups"] = json!(
+                crate::config::Group::ALL
+                    .iter()
+                    .filter(|g| writes.has_group(**g))
+                    .map(|g| g.name())
+                    .collect::<Vec<_>>()
+            );
+            out["writes"]["destructive"] = json!(writes.destructive);
+            out["writes"]["approval"] = json!(writes.approval.name());
+            out["writes"]["allow_tags"] = json!(self.config.allowed_tags_for(&addresses));
+            if let Some(targets) = self.config.targets_for(&addresses) {
+                out["writes"]["allow_targets"] = json!({
+                    "srs": targets.srs,
+                    "networks": targets.networks,
+                    "hosts": targets.hosts,
+                });
+            }
+        }
         out
     }
 
@@ -424,10 +528,10 @@ impl McpServer {
         started: Instant,
     ) {
         let (outcome, detail) = match result {
-            Ok(_) => (Outcome::Ok, call.detail),
+            Ok(_) => (call.outcome.unwrap_or(Outcome::Ok), call.detail),
             Err(e) => (e.outcome(), Some(e.message())),
         };
-        self.audit.record(&AuditEntry {
+        self.record(AuditEntry {
             time: rfc3339(SystemTime::now()),
             tool: tool.to_owned(),
             arguments: redact(arguments),
@@ -438,11 +542,42 @@ impl McpServer {
             duration_ms: started.elapsed().as_millis(),
         });
     }
+
+    /// Writes one audit entry.
+    pub(crate) fn record(&self, entry: AuditEntry) {
+        self.audit.record(&entry);
+    }
+
+    /// An audit entry that is not a tool call of its own: a plan's
+    /// approval, or one of its steps.
+    pub(crate) fn audit_event(&self, event: AuditEvent<'_>) {
+        self.record(AuditEntry {
+            time: rfc3339(SystemTime::now()),
+            tool: event.tool.to_owned(),
+            arguments: redact(event.arguments),
+            server: event.server,
+            target: event.target,
+            outcome: event.outcome,
+            detail: Some(event.detail),
+            duration_ms: event.started.elapsed().as_millis(),
+        });
+    }
+}
+
+/// What [`McpServer::audit_event`] writes.
+pub(crate) struct AuditEvent<'a> {
+    pub tool: &'a str,
+    pub arguments: &'a Value,
+    pub server: Option<String>,
+    pub target: Option<Value>,
+    pub outcome: Outcome,
+    pub detail: String,
+    pub started: Instant,
 }
 
 /// Drains the backend's notifications: refuses certificate questions
-/// (only pinned certificates are used here) and remembers why a server
-/// could not connect.
+/// (only pinned certificates are used here), remembers why a server could
+/// not connect and hands on the answers to [`McpServer::prechecks`].
 async fn pump(server: std::sync::Weak<McpServer>, mut rx: UnboundedReceiver<Notification>) {
     while let Some(n) = rx.recv().await {
         let Some(server) = server.upgrade() else {
@@ -467,7 +602,13 @@ async fn pump(server: std::sync::Weak<McpServer>, mut rx: UnboundedReceiver<Noti
                 p.reject();
             }
             Notification::ConnectionRefused { server: s, error } => {
-                server.set_problem(&s, describe_connection_error(&error));
+                server.set_problem(&s, error.describe());
+            }
+            Notification::Precheck { id, result, .. } => {
+                let waiting = server.prechecks().remove(&id);
+                if let Some(tell) = waiting {
+                    let _ = tell.send(result);
+                }
             }
             _ => {}
         }
@@ -483,38 +624,12 @@ pub(crate) fn status_text(status: &ConnectionStatus) -> String {
     match status {
         ConnectionStatus::Connecting => "connecting".into(),
         ConnectionStatus::Connected { .. } => "connected".into(),
-        ConnectionStatus::Reconnecting { attempt, error, .. } => format!(
-            "reconnecting (attempt {attempt}): {}",
-            describe_connection_error(error)
-        ),
+        ConnectionStatus::Reconnecting { attempt, error, .. } => {
+            format!("reconnecting (attempt {attempt}): {}", error.describe())
+        }
         ConnectionStatus::Failed { error } => {
-            format!("failed: {}", describe_connection_error(error))
+            format!("failed: {}", error.describe())
         }
-    }
-}
-
-/// A connection error as text (no secret: XAPI errors carry codes and
-/// parameters, never the password, and session references are redacted
-/// by the client).
-pub(crate) fn describe_connection_error(e: &ConnectionError) -> String {
-    match e {
-        ConnectionError::CertificateRejected => "certificate not trusted".into(),
-        ConnectionError::PasswordRequired => {
-            format!(
-                "no saved password for this server (save it with `{} --add-server` or Remember password in the window)",
-                branding::BINARY_NAME
-            )
-        }
-        ConnectionError::PasswordUnavailable(e) => {
-            format!("the saved password could not be read from the keyring: {e}")
-        }
-        ConnectionError::Connect(e) => format!("could not connect: {e}"),
-        ConnectionError::Unsupported(e) => format!("unsupported server: {e}"),
-        ConnectionError::AlreadyConnected { existing } => {
-            format!("already connected as {existing}")
-        }
-        ConnectionError::TooManyRedirects => "too many pool coordinator redirects".into(),
-        ConnectionError::Lost(e) => format!("connection lost: {e}"),
     }
 }
 

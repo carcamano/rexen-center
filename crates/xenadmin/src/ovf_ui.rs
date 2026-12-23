@@ -19,8 +19,9 @@
 //!     Storage, Networking, Boot options (BIOS, UEFI, UEFI Secure Boot) and
 //!     Finish.
 //!
-//!   VMDK, VHDX, qcow2 and WIM disks are refused on the source page (no
-//!   converter, plan decision 12). The OS Fixup page is left out: its ISO
+//!   VMDK, VHDX and qcow2 disks are converted while they are sent: the
+//!   source page opens them, to say at once why one cannot be read, and the
+//!   summary shows their format, size and data. The OS Fixup page is left out: its ISO
 //!   is not shipped. Finish starts the import, followed in the Events
 //!   panel with its progress and Cancel, and closes the wizard, as the
 //!   original.
@@ -29,16 +30,16 @@ use std::path::Path;
 
 use egui::{Button, ComboBox, Context, DragValue, Grid, RichText, ScrollArea, TextEdit, Ui};
 use xapi::{Host, Network, Ref, Sr};
-use xen_core::disk_image::Image;
 use xen_core::ovf::{self, Envelope, Finding};
 use xen_core::ovf_package::{self, Package};
-use xen_core::ovf_rules::{self, DiskRow, ImageBoot, NicRow};
-use xen_core::ovf_run::{OvfExport, OvfImport, VmMapping};
+use xen_core::ovf_rules::{self, ConvertedDisk, DiskRow, ImageBoot, ImageFile, NicRow};
+use xen_core::ovf_run::{OvfExport, OvfImport, VmMapping, platform_template};
 use xen_core::rbac::{self, RbacCheck};
 use xen_core::xva as rules;
 use xen_core::{ActionRequest, AppState, BackendHandle, ConnectionId, ConnectionView};
 
 use crate::branding;
+use crate::disk_strings::{converted_disk, disk_strings};
 use crate::i18n::{self, fill};
 use crate::ops_ui::OpsUi;
 use crate::ovf_strings::ovf_strings;
@@ -288,6 +289,8 @@ pub struct OvfImportWizard {
     pub(crate) sr: Option<Ref<Sr>>,
     pub(crate) disks: Vec<(DiskRow, Option<Ref<Sr>>)>,
     pub(crate) nics: Vec<(NicRow, Option<Ref<Network>>)>,
+    /// The disks converted on their way.
+    pub(crate) converted: Vec<ConvertedDisk>,
     /// The connection the rows were made for.
     rows_for: Option<ConnectionId>,
     pub(crate) verify: bool,
@@ -323,7 +326,119 @@ fn finding_text(f: &Finding) -> String {
         Finding::NetworkNotConnected => o.warn_network.to_owned(),
         Finding::UnknownRequired(id, name) => fill(o.warn_required, &[("id", id), ("name", name)]),
         Finding::NoDiskLink(n) => fill(o.warn_disk_link, &[("name", n)]),
+        Finding::VmwareRequired(n) => fill(
+            disk_strings().warn_vmware_required,
+            &[("name", n), ("console", branding::PRODUCT_NAME)],
+        ),
     }
+}
+
+/// Where the disks go: all on `sr`, or each of `rows` (a label and its
+/// choice) on its own.
+pub(crate) fn storage_choice<'a>(
+    ui: &mut Ui,
+    conn: &ConnectionView,
+    host: Option<&Ref<Host>>,
+    id: &str,
+    all_on_one: &mut bool,
+    sr: &mut Option<Ref<Sr>>,
+    rows: impl Iterator<Item = (String, &'a mut Option<Ref<Sr>>)>,
+) {
+    let o = ovf_strings();
+    let x = xva_strings();
+    let srs = rules::import_srs(&conn.model, host);
+    let label = |r: &Ref<Sr>| {
+        conn.model
+            .srs
+            .get(r)
+            .map(|s| {
+                fill(
+                    "{name} ({free})",
+                    &[
+                        ("name", &s.name_label),
+                        (
+                            "free",
+                            &fill(
+                                x.sr_size_free,
+                                &[
+                                    (
+                                        "free",
+                                        &xen_core::format::disk_size(ovf_rules::sr_free(s) as i64),
+                                    ),
+                                    ("size", &xen_core::format::disk_size(s.physical_size)),
+                                ],
+                            ),
+                        ),
+                    ],
+                )
+            })
+            .unwrap_or_default()
+    };
+    if srs.is_empty() {
+        ui.label(RichText::new(x.no_srs).italics());
+    }
+    ui.radio_value(all_on_one, true, o.all_on_one);
+    ui.add_enabled_ui(*all_on_one, |ui| {
+        ComboBox::from_id_salt((id, "sr-all"))
+            .selected_text(sr.as_ref().map(label).unwrap_or_default())
+            .width(420.0)
+            .show_ui(ui, |ui| {
+                for (r, _) in &srs {
+                    ui.selectable_value(sr, Some((*r).clone()), label(r));
+                }
+            });
+    });
+    ui.radio_value(all_on_one, false, o.each_on_own);
+    ui.add_enabled_ui(!*all_on_one, |ui| {
+        Grid::new((id, "disks"))
+            .num_columns(2)
+            .striped(true)
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                ui.strong(o.col_vm_disk);
+                ui.strong(o.col_target_sr);
+                ui.end_row();
+                for (i, (row, sr)) in rows.enumerate() {
+                    ui.label(row);
+                    ComboBox::from_id_salt((id, i))
+                        .selected_text(sr.as_ref().map(label).unwrap_or_default())
+                        .width(320.0)
+                        .show_ui(ui, |ui| {
+                            for (r, _) in &srs {
+                                ui.selectable_value(sr, Some((*r).clone()), label(r));
+                            }
+                        });
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+/// What to say when an SR has no room for the disks put on it: each its SR,
+/// size and name.
+pub(crate) fn storage_shortage(
+    conn: &ConnectionView,
+    disks: impl Iterator<Item = (Ref<Sr>, u64, String)>,
+) -> Option<String> {
+    let mut need: std::collections::HashMap<Ref<Sr>, u64> = std::collections::HashMap::new();
+    for (sr, size, label) in disks {
+        let n = need.entry(sr.clone()).or_default();
+        *n += size;
+        if let Some(rec) = conn.model.srs.get(&sr)
+            && rec.physical_size > 0
+            && *n > ovf_rules::sr_free(rec)
+        {
+            return Some(fill(
+                ovf_strings().sr_too_small,
+                &[
+                    ("sr", &rec.name_label),
+                    ("size", &xen_core::format::disk_size(size as i64)),
+                    ("disk", &label),
+                ],
+            ));
+        }
+    }
+    None
 }
 
 impl OvfImportWizard {
@@ -347,6 +462,7 @@ impl OvfImportWizard {
             sr: None,
             disks: Vec::new(),
             nics: Vec::new(),
+            converted: Vec::new(),
             rows_for: None,
             verify: false,
             certificate: None,
@@ -377,12 +493,8 @@ impl OvfImportWizard {
         if package.envelope.systems.is_empty() {
             return Err(o.error_no_ovf.to_owned());
         }
-        if let Some((file, format)) = ovf_rules::unconvertible_disk(&package) {
-            return Err(fill(
-                o.error_vmdk_in_package,
-                &[("file", &file), ("format", format), ("console", console)],
-            ));
-        }
+        let converted =
+            ovf_rules::converted_disks(&package).map_err(|e| i18n::describe_xapi_error(&e))?;
         let stem = Path::new(path)
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
@@ -396,6 +508,7 @@ impl OvfImportWizard {
         let has_eula = !env.all_eulas().is_empty();
         let mut w = Self::new(Source::Package(Box::new(package)), path, target);
         w.systems = systems;
+        w.converted = converted;
         w.warnings = findings.iter().map(finding_text).collect();
         w.page = if has_eula {
             OvfPage::Eula
@@ -410,34 +523,25 @@ impl OvfImportWizard {
         path: &str,
         target: Option<(ConnectionId, Option<Ref<Host>>)>,
     ) -> Result<Self, String> {
-        let o = ovf_strings();
-        let found = ovf_rules::inspect_image(Path::new(path)).map_err(|e| {
+        let ImageFile {
+            virtual_size,
+            file_size,
+            converted,
+        } = ovf_rules::inspect_image(Path::new(path)).map_err(|e| {
             tracing::warn!(error = %e, "the image cannot be read");
-            o.error_not_valid_image.to_owned()
+            i18n::describe_xapi_error(&e)
         })?;
-        match found {
-            Ok(Image::Supported {
-                format: _,
-                virtual_size,
-                file_size,
-            }) if virtual_size > 0 => {
-                let mut w = Self::new(
-                    Source::Image {
-                        capacity: virtual_size,
-                        file_size,
-                    },
-                    path,
-                    target,
-                );
-                w.page = OvfPage::VmDefinition;
-                Ok(w)
-            }
-            Ok(_) => Err(o.error_not_valid_image.to_owned()),
-            Err(kind) => Err(fill(
-                o.error_needs_conversion,
-                &[("format", kind.name()), ("console", branding::PRODUCT_NAME)],
-            )),
+        if virtual_size == 0 {
+            return Err(ovf_strings().error_not_valid_image.to_owned());
         }
+        let source = Source::Image {
+            capacity: virtual_size,
+            file_size,
+        };
+        let mut w = Self::new(source, path, target);
+        w.converted = converted.into_iter().collect();
+        w.page = OvfPage::VmDefinition;
+        Ok(w)
     }
 
     fn package_ref(&self) -> Option<&Package> {
@@ -580,31 +684,11 @@ impl OvfImportWizard {
 
     /// Each SR has room for the disks put on it.
     fn storage_error(&self, conn: &ConnectionView) -> Option<String> {
-        let mut need: std::collections::HashMap<Ref<Sr>, u64> = std::collections::HashMap::new();
-        for (row, sr) in &self.disks {
-            let sr = if self.all_on_one {
-                self.sr.clone()
-            } else {
-                sr.clone()
-            };
-            let Some(sr) = sr else { continue };
-            let n = need.entry(sr.clone()).or_default();
-            *n += row.size;
-            if let Some(rec) = conn.model.srs.get(&sr)
-                && rec.physical_size > 0
-                && *n > ovf_rules::sr_free(rec)
-            {
-                return Some(fill(
-                    ovf_strings().sr_too_small,
-                    &[
-                        ("sr", &rec.name_label),
-                        ("size", &xen_core::format::disk_size(row.size as i64)),
-                        ("disk", &row.label),
-                    ],
-                ));
-            }
-        }
-        None
+        let disks = self.disks.iter().filter_map(|(row, sr)| {
+            let sr = if self.all_on_one { &self.sr } else { sr };
+            Some((sr.clone()?, row.size, row.label.clone()))
+        });
+        storage_shortage(conn, disks)
     }
 
     fn page_ok(&self, state: &AppState, conn: Option<&ConnectionView>) -> bool {
@@ -739,79 +823,23 @@ impl OvfImportWizard {
 
     fn storage_page(&mut self, ui: &mut Ui, conn: &ConnectionView) {
         let o = ovf_strings();
-        let x = xva_strings();
         ui.heading(o.page_storage_title);
         ui.label(o.storage_intro);
         ui.add_space(6.0);
         let host = self.target.as_ref().and_then(|(_, h)| h.clone());
-        let srs = rules::import_srs(&conn.model, host.as_ref());
-        let label = |r: &Ref<Sr>| {
-            conn.model
-                .srs
-                .get(r)
-                .map(|s| {
-                    fill(
-                        "{name} ({free})",
-                        &[
-                            ("name", &s.name_label),
-                            (
-                                "free",
-                                &fill(
-                                    x.sr_size_free,
-                                    &[
-                                        (
-                                            "free",
-                                            &xen_core::format::disk_size(
-                                                ovf_rules::sr_free(s) as i64
-                                            ),
-                                        ),
-                                        ("size", &xen_core::format::disk_size(s.physical_size)),
-                                    ],
-                                ),
-                            ),
-                        ],
-                    )
-                })
-                .unwrap_or_default()
-        };
-        if srs.is_empty() {
-            ui.label(RichText::new(x.no_srs).italics());
-        }
-        ui.radio_value(&mut self.all_on_one, true, o.all_on_one);
-        ui.add_enabled_ui(self.all_on_one, |ui| {
-            ComboBox::from_id_salt("ovf-sr-all")
-                .selected_text(self.sr.as_ref().map(label).unwrap_or_default())
-                .width(420.0)
-                .show_ui(ui, |ui| {
-                    for (r, _) in &srs {
-                        ui.selectable_value(&mut self.sr, Some((*r).clone()), label(r));
-                    }
-                });
-        });
-        ui.radio_value(&mut self.all_on_one, false, o.each_on_own);
-        ui.add_enabled_ui(!self.all_on_one, |ui| {
-            Grid::new("ovf-disks")
-                .num_columns(2)
-                .striped(true)
-                .spacing([14.0, 4.0])
-                .show(ui, |ui| {
-                    ui.strong(o.col_vm_disk);
-                    ui.strong(o.col_target_sr);
-                    ui.end_row();
-                    for (i, (row, sr)) in self.disks.iter_mut().enumerate() {
-                        ui.label(format!("{} - {}", row.vm, row.label));
-                        ComboBox::from_id_salt(format!("ovf-sr-{i}"))
-                            .selected_text(sr.as_ref().map(label).unwrap_or_default())
-                            .width(320.0)
-                            .show_ui(ui, |ui| {
-                                for (r, _) in &srs {
-                                    ui.selectable_value(sr, Some((*r).clone()), label(r));
-                                }
-                            });
-                        ui.end_row();
-                    }
-                });
-        });
+        let rows = self
+            .disks
+            .iter_mut()
+            .map(|(row, sr)| (format!("{} - {}", row.vm, row.label), sr));
+        storage_choice(
+            ui,
+            conn,
+            host.as_ref(),
+            "ovf",
+            &mut self.all_on_one,
+            &mut self.sr,
+            rows,
+        );
         if let Some(e) = self.storage_error(conn) {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
@@ -989,6 +1017,29 @@ impl OvfImportWizard {
             for (i, (_, n)) in self.nics.iter().filter(|(r, _)| r.system == id).enumerate() {
                 rows.push((if i == 0 { nt.clone() } else { String::new() }, net_name(n)));
             }
+            // A VM of VMware's: how it starts and whose settings it takes.
+            let system = self.package_ref().and_then(|p| p.envelope.system(&id));
+            let template = system.and_then(|s| platform_template(&conn.model, s));
+            if let Some(t) = template {
+                let d = disk_strings();
+                let label = if several {
+                    fill(d.summary_vm_platform, &[("vm", &vm)])
+                } else {
+                    d.summary_platform.to_owned()
+                };
+                rows.push((label, t.name_label.clone()));
+            }
+        }
+        for (i, d) in self.converted.iter().enumerate() {
+            let label = disk_strings().summary_converted;
+            rows.push((
+                if i == 0 { label } else { "" }.to_owned(),
+                converted_disk(d),
+            ));
+        }
+        if self.converted.iter().any(|d| d.data_size().is_none()) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
         }
         summary(ui, "ovf-import-summary", &rows);
         ui.add_space(8.0);

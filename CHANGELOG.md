@@ -5,6 +5,92 @@ All notable changes to ReXen Center. Versions follow the workspace version in
 
 ## Unreleased
 
+- **MCP: more write tools, dry run and plans you approve**
+  (for [#17](https://github.com/carcamano/rexen-center/issues/17)): the
+  MCP server could read everything but only start, stop and snapshot the
+  allowed VMs. Write tools now come in groups switched on by name in
+  `mcp.toml` (`groups`): `lifecycle` (plus pause and unpause),
+  `snapshots`, `config` (memory, name and description, DVD drive,
+  interfaces), `disks` (add, attach, detach, grow, move, delete),
+  `migration` (to another server of the pool, or a halted VM's disks to
+  another SR), `provisioning` (new VM from a template, copy, convert to
+  template, delete), `organization` (tags, folder, custom fields) and
+  `alerts` (dismiss). The tools that destroy a VM or a disk exist only
+  with `destructive = true`. VMs can also be allowed by tag
+  (`allow_tags`), every SR, network or host used as a target must be
+  listed (`allow_targets`), and each tool runs the request the window
+  runs, so its checks, rollbacks and history entry are the window's.
+  Every write tool takes `dry_run: true` and says what it would do
+  without doing it. `plan_propose` checks several steps as one plan and
+  `plan_execute` runs it once approved, stopping at the first failure; a
+  plan expires, and is void when a VM it touches changed. `approval`
+  chooses who agrees: `confirm: true` as before, a question in the MCP
+  client (elicitation), or a dialog in the running window that lists the
+  steps, bound to a hash of what it showed. New read tools for planning:
+  `list_templates`, `list_isos`, `list_tasks`, `get_vm_metrics_summary`.
+  A configuration written before this lists the same tools and behaves as
+  it did. Not in this change: a tool to change vCPUs (the window has no
+  such operation to reuse).
+- **MCP over HTTP**
+  (for [#26](https://github.com/carcamano/rexen-center/issues/26)):
+  `rexencenter --mcp --http [<address>:<port>]` serves the same tools,
+  rules and audit log over MCP's Streamable HTTP, for a client that cannot
+  start the program or runs on another machine. Every request needs a
+  bearer token, made on the first start and kept in the system's keyring;
+  `--mcp-token` prints it and `--mcp-token --rotate` replaces it, also for
+  a server already running. Only this machine can connect unless
+  `[http]` in `mcp.toml` has `allow_remote = true` and a certificate, and
+  no browser page unless its origin is listed. Each session has its own
+  plans and VMs, and `approval = "client"` asks on the stream of the call
+  that waits. stdio stays the default and is unchanged.
+- **Health checks, a load balancing advisor and an inventory export**
+  (for [#20](https://github.com/carcamano/rexen-center/issues/20)): a
+  **Health** tab on a pool and on a standalone server, and a **Health**
+  page over every connected pool, say what is wrong, why it matters and
+  offer the console's own actions that fix it. The checks cover servers,
+  storage, networks, VMs, high availability and alerts, with thresholds
+  in **Options > Health**, findings that can be ignored per object, a
+  badge on the pool's icon and a report in Markdown. **Pool > Balance
+  Load** proposes the VM migrations that even out the servers' CPU and
+  memory, each checked with the server, and runs the ticked ones one at a
+  time once confirmed; it honours the tags `no-balance` and
+  `anti-affinity:<group>` and keeps an HA pool able to survive its
+  failures. **File > Export Inventory** writes the pools as CSV files, in
+  a folder or a ZIP file, and the Search tab exports the grid it shows.
+  The MCP server has two more read tools, `get_health` and
+  `get_balance_recommendations`. Not in this change: automatic balancing
+  and packing VMs onto fewer servers.
+- **Scheduled backups and restore**
+  (for [#18](https://github.com/carcamano/rexen-center/issues/18)):
+  **Tools > Backups** makes backup jobs that write VMs, chosen by name or
+  tag, to a folder or a mounted share, whole (XVA) or incrementally (a full
+  backup, then VHD files with the changed blocks), with retention that never
+  breaks a chain. `rexencenter --backup` runs the jobs that are due without
+  a window, for systemd, cron, launchd or Task Scheduler, and the window
+  shows the entry to install. Files are hashed and checked as they are
+  written, a restore point appears only once complete, and it can be
+  verified again or test-restored: started without a network, then
+  destroyed. **File > Restore from Backup** restores a point as a new VM
+  from any backup folder. The health checks list the running VMs that no
+  snapshot schedule and no job covers. Not in this change: encrypted backups, S3 and other remote
+  destinations (mount them), restoring single files, and the contents of
+  virtual TPMs.
+- **Import from VMware, and VMDK, VHDX and qcow2 disks**
+  (for [#19](https://github.com/carcamano/rexen-center/issues/19)): the
+  Import wizard refused these disks, so an OVA exported from vSphere could
+  not be imported. It now takes them alone or in an OVF/OVA package and
+  converts them while they upload, without an external converter or a
+  temporary file, and leaves out what is empty. A vSphere package keeps its
+  firmware, Secure Boot, cores per socket, network adapters and disk order.
+  **File > Import from VMware** connects to an ESXi host or a vCenter
+  (vSphere 6.7 to 8), lists its VMs, says why one cannot be imported, and
+  copies the chosen ones into a pool with their networks, MAC addresses and
+  boot modes; a VM that fails leaves nothing behind and the others can go
+  on. It is read-only on the VMware side and takes only VMs that are powered
+  off and have no snapshots. Not in this change: running VMs, snapshots,
+  vSAN and vVols datastores, and changes inside the guests (drivers, VMware
+  Tools).
+
 ## 0.5.0 — 2026-12-13
 
 Server updates with a rolling pool update, and a VM console that keeps up

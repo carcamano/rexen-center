@@ -36,6 +36,11 @@
 //! * [`xva`]: XVA files (the streaming verifier, `ova.xml`, `.gz`) and the
 //!   import and export wizards' rules; [`xva_run`]: how an export or an
 //!   import runs, call for call as the original's actions.
+//! * [`disk`]: readers of the disks of other hypervisors (VMDK, VHDX,
+//!   qcow2) and [`disk::vhd_stream`]: the dynamic VHD made of one while it
+//!   is uploaded; [`disk_upload`]: sending a disk to a new VDI.
+//!   [`guest_os`]: the template closest to another hypervisor's guest.
+//! * [`vmware_run`]: importing VMs from an ESXi host or a vCenter.
 //! * [`migrate`]: the Migrate, Move and Copy VM wizard (destinations,
 //!   storage and network mappings, the feasibility checks);
 //!   [`migrate_run`]: `VM.migrate_send` across pools or with storage
@@ -68,20 +73,33 @@ pub mod actions;
 pub mod ad;
 pub mod alerts;
 pub mod backend;
+pub mod backup;
+pub mod backup_files;
+pub mod backup_headless;
+pub mod backup_run;
+pub mod balance;
+pub mod balance_run;
 pub mod branding;
 pub mod connection;
 pub mod console;
 pub mod consoles;
 pub mod devices;
 pub mod devices_run;
+pub mod disk;
 pub mod disk_image;
+pub mod disk_upload;
 pub mod dr;
 pub mod dr_run;
 pub mod format;
+pub mod guest_os;
 pub mod ha;
 pub mod ha_run;
+pub mod health;
+pub mod health_run;
 pub mod host_updates;
 pub mod host_updates_run;
+pub mod inventory;
+pub mod load;
 pub mod memory;
 pub mod migrate;
 pub mod migrate_run;
@@ -118,6 +136,7 @@ pub mod vapp;
 pub mod vapp_run;
 pub mod vmss;
 pub mod vmss_run;
+pub mod vmware_run;
 pub mod xva;
 pub mod xva_run;
 
@@ -132,11 +151,12 @@ pub use model::{
     ClassMap, ConnectionModel, ModelClass, TreeHost, TreeOptions, TreePool, TreeSr, TreeVm,
 };
 pub use operations::{
-    Operation, OperationFailure, OperationKind, OperationObject, OperationStatus, OperationStep,
-    Precheck, PrecheckResult, UpdateStep, UpdatesKind,
+    BackupKind, BackupStep, Operation, OperationFailure, OperationKind, OperationObject,
+    OperationStatus, OperationStep, Precheck, PrecheckResult, UpdateStep, UpdatesKind,
 };
 pub use performance::{PerfData, PerfHandle, PerfLink, PerfStatus, PerfTarget};
 pub use rbac::{RbacCheck, SessionRbac};
 pub use secrets::{KeyringSecretStore, MemorySecretStore, SecretStore};
 pub use settings::{ConfigLocation, ConfigPaths, Preferences, SavedServer, Settings, ThemeSetting};
 pub use store::Store;
+pub use vmware_import;

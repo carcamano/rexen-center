@@ -155,6 +155,8 @@ pub fn object_entries(
                 crate::provision_ui::new_vm_entry(conn, None),
                 crate::storage_ui::new_sr_entry(conn),
                 crate::xva_ui::import_entry(conn, None),
+                crate::vmware_ui::import_entry(conn, None),
+                crate::backup_ui::restore_entry(conn, None),
                 crate::xva_ui::export_entry(state, conn, &[], host_ok),
                 Entry::Separator,
             ];
@@ -170,6 +172,8 @@ pub fn object_entries(
                 crate::provision_ui::new_vm_entry(conn, Some(host.clone())),
                 crate::storage_ui::new_sr_entry(conn),
                 crate::xva_ui::import_entry(conn, Some(host.clone())),
+                crate::vmware_ui::import_entry(conn, Some(host.clone())),
+                crate::backup_ui::restore_entry(conn, Some(host.clone())),
                 crate::xva_ui::export_entry(state, conn, &[], host_ok),
                 Entry::Separator,
             ];
@@ -302,6 +306,7 @@ pub fn confirmation(conn: &ConnectionView, request: &ActionRequest) -> Option<Co
         no_default: false,
     };
     match request {
+        ActionRequest::Balance { moves } => Some(crate::balance_ui::confirmation(conn, moves)),
         ActionRequest::Vm { vm, action } => {
             let record = model.vms.get(vm)?;
             let ha = actions::vm_ha_protected(model, record);

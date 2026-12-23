@@ -4,6 +4,9 @@
 //! rexencenter --add-server <address> [--user <name>] --password-stdin
 //! rexencenter --forget-server <address>
 //! rexencenter --mcp [--mcp-config <file>]
+//! rexencenter --mcp --http [<address>:<port>] [--mcp-config <file>]
+//! rexencenter --mcp-token [--rotate]
+//! rexencenter --backup [--job <name>] [--backup-config <file>] [--list]
 //! ```
 //!
 //! `--add-server` saves the server (marked to reconnect on the next start)
@@ -15,12 +18,20 @@
 //! `--mcp` runs the Model Context Protocol server on standard input and
 //! output instead of the window (the `xen-mcp` crate); its configuration is
 //! `mcp.toml` in the configuration folder unless `--mcp-config` names
-//! another file.
+//! another file. With `--http` it serves MCP's Streamable HTTP instead, on
+//! this machine only unless `mcp.toml` allows more; `--mcp-token` prints the
+//! bearer token its clients need, and `--rotate` replaces it.
+//!
+//! `--backup` runs the backup jobs that are due and ends
+//! ([`xen_core::backup_headless`]); it is what the operating system's
+//! scheduler starts. `--job` runs one job whether it is due or not,
+//! `--list` prints the jobs and their next run.
 
 use std::io::BufRead;
+use std::net::SocketAddr;
 
 use xapi::Endpoint;
-use xen_core::Store;
+use xen_core::{Store, backup_headless};
 
 /// What the command line asks for.
 pub enum Cli {
@@ -33,10 +44,19 @@ pub enum Cli {
     ForgetServer {
         address: String,
     },
-    /// Serve MCP on stdio; `config` overrides `mcp.toml`'s location.
+    /// Serve MCP on stdio, or over HTTP on the address `http`; `config`
+    /// overrides `mcp.toml`'s location.
     Mcp {
         config: Option<std::path::PathBuf>,
+        http: Option<SocketAddr>,
     },
+    /// Print the bearer token of MCP over HTTP, after replacing it with
+    /// `rotate`.
+    McpToken {
+        rotate: bool,
+    },
+    /// Run the backup jobs that are due.
+    Backup(backup_headless::Options),
     Help,
 }
 
@@ -79,18 +99,65 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         }
         "--mcp" => {
             let mut config = None;
+            let mut http = None;
+            let mut iter = iter.peekable();
             while let Some(arg) = iter.next() {
                 match arg.as_str() {
                     "--mcp-config" => {
                         config = Some(iter.next().ok_or("--mcp-config needs a file")?.into());
                     }
+                    "--http" => {
+                        http = Some(match iter.next_if(|a| !a.starts_with("--")) {
+                            Some(address) => http_address(address)?,
+                            None => DEFAULT_HTTP,
+                        });
+                    }
                     other => return Err(format!("unexpected argument {other}")),
                 }
             }
-            Ok(Cli::Mcp { config })
+            Ok(Cli::Mcp { config, http })
+        }
+        "--mcp-token" => match (iter.next().map(String::as_str), iter.next()) {
+            (None, _) => Ok(Cli::McpToken { rotate: false }),
+            (Some("--rotate"), None) => Ok(Cli::McpToken { rotate: true }),
+            (Some("--rotate"), Some(other)) => Err(format!("unexpected argument {other}")),
+            (Some(other), _) => Err(format!("unexpected argument {other}")),
+        },
+        "--backup" => {
+            let mut options = backup_headless::Options::default();
+            while let Some(arg) = iter.next() {
+                match arg.as_str() {
+                    "--job" => {
+                        options.job = Some(iter.next().ok_or("--job needs a name")?.clone());
+                    }
+                    "--backup-config" => {
+                        options.config =
+                            Some(iter.next().ok_or("--backup-config needs a file")?.into());
+                    }
+                    "--list" => options.list = true,
+                    other => return Err(format!("unexpected argument {other}")),
+                }
+            }
+            Ok(Cli::Backup(options))
         }
         other => Err(format!("unknown argument {other} (see --help)")),
     }
+}
+
+/// Where `--http` listens when it names no address: this machine, on a
+/// port the system chooses.
+const DEFAULT_HTTP: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+
+/// `<address>:<port>`; `localhost` is the IPv4 loopback address.
+fn http_address(text: &str) -> Result<SocketAddr, String> {
+    let numeric = match text.strip_prefix("localhost:") {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => text.to_owned(),
+    };
+    numeric
+        .parse()
+        .map_err(|_| format!("--http needs an IP address and a port (127.0.0.1:8765), not {text}"))
 }
 
 /// The `--help` text: the subtitle and the usage.
@@ -105,7 +172,13 @@ usage:
   {bin} --add-server <address> [--user <name>] --password-stdin
   {pad}                                   save a server and its password (read from stdin)
   {bin} --forget-server <address>         remove a saved server and its password
-  {bin} --mcp [--mcp-config <file>]       run the MCP server on stdin/stdout (mcp.toml)",
+  {bin} --mcp [--mcp-config <file>]       run the MCP server on stdin/stdout (mcp.toml)
+  {bin} --mcp --http [<address>:<port>] [--mcp-config <file>]
+  {pad}                                   run the MCP server over HTTP
+  {bin} --mcp-token [--rotate]            print (or replace) the token of the HTTP server
+  {bin} --backup [--job <name>] [--backup-config <file>]
+  {pad}                                   run the backup jobs that are due (or that one)
+  {bin} --backup --list                   print the backup jobs and their next run",
         subtitle = xen_core::branding::SUBTITLE,
     )
 }
@@ -113,7 +186,7 @@ usage:
 /// Runs a provisioning command; returns the process exit code.
 pub fn run(cli: Cli, store: &Store) -> i32 {
     match cli {
-        Cli::Gui | Cli::Mcp { .. } => 0,
+        Cli::Gui | Cli::Mcp { .. } | Cli::McpToken { .. } | Cli::Backup(_) => 0,
         Cli::Help => {
             println!("{}", usage());
             0
@@ -195,14 +268,77 @@ mod tests {
         assert!(parse(&args(&["--bogus"])).is_err());
         assert!(matches!(
             parse(&args(&["--mcp"])),
-            Ok(Cli::Mcp { config: None })
+            Ok(Cli::Mcp {
+                config: None,
+                http: None
+            })
         ));
         assert!(matches!(
             parse(&args(&["--mcp", "--mcp-config", "/tmp/m.toml"])),
-            Ok(Cli::Mcp { config: Some(ref p) }) if p.ends_with("m.toml")
+            Ok(Cli::Mcp { config: Some(ref p), http: None }) if p.ends_with("m.toml")
         ));
         assert!(parse(&args(&["--mcp", "--mcp-config"])).is_err());
         assert!(parse(&args(&["--mcp", "--write"])).is_err());
+    }
+
+    #[test]
+    fn parses_the_http_transport_and_its_token() {
+        let http = |list: &[&str]| match parse(&args(list)) {
+            Ok(Cli::Mcp { config, http }) => Ok((http.map(|a| a.to_string()), config.is_some())),
+            Ok(_) => panic!("not --mcp"),
+            Err(e) => Err(e),
+        };
+        let at = |a: &str| Some(a.to_owned());
+        assert_eq!(http(&["--mcp", "--http"]), Ok((at("127.0.0.1:0"), false)));
+        assert_eq!(
+            http(&["--mcp", "--http", "--mcp-config", "f"]),
+            Ok((at("127.0.0.1:0"), true))
+        );
+        assert_eq!(
+            http(&["--mcp", "--http", "localhost:8765", "--mcp-config", "f"]),
+            Ok((at("127.0.0.1:8765"), true))
+        );
+        assert_eq!(
+            http(&["--mcp", "--http", "[::1]:8765"]),
+            Ok((at("[::1]:8765"), false))
+        );
+        for bad in ["8765", "127.0.0.1", "example.com:80"] {
+            assert!(http(&["--mcp", "--http", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&args(&["--http"])).is_err());
+        assert!(matches!(
+            parse(&args(&["--mcp-token"])),
+            Ok(Cli::McpToken { rotate: false })
+        ));
+        assert!(matches!(
+            parse(&args(&["--mcp-token", "--rotate"])),
+            Ok(Cli::McpToken { rotate: true })
+        ));
+        assert!(parse(&args(&["--mcp-token", "--rotat"])).is_err());
+        assert!(parse(&args(&["--mcp-token", "--rotate", "x"])).is_err());
+    }
+
+    #[test]
+    fn parses_backup() {
+        let backup = |list: &[&str]| match parse(&args(list)) {
+            Ok(Cli::Backup(o)) => Ok((o.job, o.config.map(|p| p.display().to_string()), o.list)),
+            Ok(_) => panic!("not --backup"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(backup(&["--backup"]), Ok((None, None, false)));
+        assert_eq!(
+            backup(&["--backup", "--job", "nightly", "--backup-config", "b.toml"]),
+            Ok((Some("nightly".into()), Some("b.toml".into()), false))
+        );
+        assert_eq!(backup(&["--backup", "--list"]), Ok((None, None, true)));
+        for bad in [
+            &["--backup", "--job"][..],
+            &["--backup", "--backup-config"],
+            &["--backup", "nightly"],
+            &["--job", "nightly"],
+        ] {
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

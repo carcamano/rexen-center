@@ -393,8 +393,11 @@ pub fn describe_xapi_error_in(conn: Option<&ConnectionView>, error: &xapi::Error
             .or_else(|| crate::ha_strings::ha_error(code, params))
             .or_else(|| crate::xva_strings::xva_error(code, params))
             .or_else(|| crate::ovf_strings::ovf_error(code, params))
+            .or_else(|| crate::disk_strings::disk_error(code, params))
             .or_else(|| crate::cpm_strings::cpm_error(code, params))
             .or_else(|| crate::host_updates_strings::updates_error(code, params))
+            .or_else(|| crate::backup_strings::backup_error(code, params))
+            .or_else(|| crate::vmware_strings::vmware_error(code, params))
             .or_else(|| {
                 (code == xen_core::dr::NOTHING_TO_START).then(|| {
                     crate::dr_strings::dr_strings()
@@ -578,6 +581,13 @@ pub fn operation_title(kind: &OperationKind, server: &str) -> String {
         OperationKind::Org(kind) => crate::org_strings::org_title(kind),
         OperationKind::Device(kind) => crate::dev_strings::device_title(kind),
         OperationKind::HostUpdates(kind) => crate::host_updates_strings::updates_title(kind),
+        OperationKind::Backup(kind) => crate::backup_strings::backup_title(kind),
+        OperationKind::ImportVmware { .. } => {
+            crate::vmware_strings::vmware_title(kind).unwrap_or_default()
+        }
+        OperationKind::Balance { pool, count } => {
+            crate::health_strings::balance_title(pool, *count)
+        }
     }
 }
 
@@ -726,6 +736,15 @@ fn provision_title(kind: &ProvisionKind) -> String {
 pub fn operation_step(step: &OperationStep) -> String {
     if let OperationStep::Update(step) = step {
         return crate::host_updates_strings::updates_step(step);
+    }
+    if let Some(text) = crate::health_strings::balance_step(step) {
+        return text;
+    }
+    if let Some(text) = crate::vmware_strings::vmware_step(step) {
+        return text;
+    }
+    if let Some(text) = crate::backup_strings::backup_step(step) {
+        return text;
     }
     if let Some(text) = crate::ovf_strings::ovf_step(step) {
         return text;

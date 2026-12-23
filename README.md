@@ -62,8 +62,16 @@
   original's zoom levels and alert settings.
 - 🩹 **Server updates**: what each XCP-ng server has pending, and a rolling pool
   update that restarts one server at a time while the VMs keep running.
+- 💾 **Backups**: scheduled full or incremental VM backups to a folder or a mounted
+  share, kept for as long as you say, checked, test-restored and restored from the
+  window or by `rexencenter --backup`.
+- 📦 **Coming from VMware**: copies powered-off VMs from an ESXi host or a vCenter
+  straight into a pool, and imports VMDK, VHDX and qcow2 disks, alone or in an
+  OVF/OVA package. No appliance and no converter needed.
 - 🤖 **MCP server** (`rexencenter --mcp`): let an AI assistant read your pools and,
-  only for the VMs you allow, start, stop and snapshot them.
+  only for the VMs you allow, operate them: lifecycle, snapshots, memory, disks,
+  interfaces, migration, new VMs. It can say what it would do first (dry run) and
+  put several changes in one plan that you approve in the window.
 - 🎨 Light and dark themes, native file dialogs, a single binary per platform.
 
 <table>
@@ -757,7 +765,7 @@ update. The MCP server never checks or installs updates.
   Xen settings) and the SHA-256 manifest `<name>.mf`. An OVA is written in
   one pass (descriptor, disks, manifest last). The Import wizard takes an
   `.ovf`, `.ova` (`.ova.gz` uncompressed first) or a disk image (`.vhd`,
-  `.img`/`.raw`, `.iso`): a package shows its EULAs, the location, the
+  `.vmdk`, `.vhdx`, `.qcow2`/`.qcow`, `.img`/`.raw`, `.iso`): a package shows its EULAs, the location, the
   RBAC page, Storage (one SR for all disks, or one per disk), Networking,
   **Security** (verify the manifest, or the signature against the
   certificate's key) and the summary; an image shows VM Definition (name,
@@ -765,11 +773,42 @@ update. The MCP server never checks or installs updates.
   (BIOS, UEFI, UEFI Secure Boot). The import checks the package first,
   then makes each VM with `VM.create`, its interfaces, an empty DVD drive
   and each disk (`VDI.create`, `PUT /import_raw_vdi`: a dynamic VHD as
-  VHD, a fixed VHD, raw image or ISO as raw bytes, `VBD.create`). VMDK,
-  VHDX, qcow2 and WIM disks are refused with a clear word: nothing is
-  converted. A cancelled or failed export leaves no file, a cancelled or
+  VHD, a fixed VHD, raw image or ISO as raw bytes, `VBD.create`). A
+  cancelled or failed export leaves no file, a cancelled or
   failed import no VM or disk. An imported package becomes a **vApp**
   named after it, its VMs with the package's start order and delays;
+- **VMDK, VHDX and qcow2 disks**, alone or in an OVF/OVA package, are
+  converted while they upload, by the console itself and without a file in
+  between: the disk is sent as a dynamic VHD made on the fly, so what is not
+  allocated or is all zeros is not sent (a disk above 2040 GiB goes as raw
+  bytes). Read are VMDK (sparse, stream-optimized as in an OVA, flat, and
+  split in several files, whose extents are looked for next to the
+  descriptor), VHDX (fixed and dynamic) and qcow2 (versions 2 and 3, zlib
+  and zstd). A snapshot or any disk with a parent, an encrypted disk, a VHDX
+  that was not closed cleanly and WIM files are refused with the reason. The
+  summary shows the source format, the virtual size and the size of the
+  data. A package exported by vSphere keeps its firmware (UEFI, Secure
+  Boot), cores per socket, network adapters and disk order, and takes the
+  platform settings of the template nearest to its guest system;
+- **Import from VMware...** (File menu, and the context menus of servers and
+  pools) copies VMs from an ESXi host or a vCenter, vSphere 6.7 to 8, into a
+  pool. The certificate is confirmed by its SHA-256 fingerprint before the
+  password is sent, and remembered; the password is not saved. The wizard
+  lists the VMs by datacenter and cluster, with a search box, and greys the
+  ones it cannot import with the reason: only VMs that are **powered off and
+  have no snapshots** come over, and none with raw, independent, shared or
+  encrypted disks, or on vSAN or vVols datastores. Then the home server or
+  pool, the storage (one SR, or one per disk), the network of each port
+  group, **Keep the MAC addresses**, and per VM the boot mode and the
+  template of its platform settings; how many VMs at once, and whether to
+  start them. The disks are read over HTTPS from the datastore through this
+  computer, with nothing written to its disk; a thin disk is read at its
+  full size, but its zeros are not sent on. A VM that fails or is cancelled
+  leaves nothing on the pool, and after the first failure the wizard asks
+  whether to go on with the rest. A VM that had a vTPM gets an empty one:
+  what the original holds cannot be copied. The last page says what to do in
+  each guest. **Nothing is changed on the VMware side**: the client can only
+  list and read;
 - **Migrate, Move and Copy VM** (the original's `CrossPoolMigrateWizard`):
   "Migrate VM wizard..." at the end of the Migrate to Server submenu, Move
   VM... (Migrate VM... for a suspended VM) and Copy VM... / Copy... of a
@@ -925,8 +964,9 @@ a pool, Users on a pool or a live standalone server). Editing from the tabs
 also a VM's own HA page) and custom graphs (New/Edit Graph) are not ported
 yet (Remote Desktop runs in the platform's own client, not embedded). The OVF wizards leave out signing a package (it
 needs a `.pfx` reader), the OS Fixup page (its ISO is not shipped), the
-LUN-per-VDI page, URL sources and disk conversion (no external
-converter). The New VM wizard leaves out the pages the
+LUN-per-VDI page and URL sources. Import from VMware does not copy running
+VMs or snapshots, and does not change anything inside the guests (drivers,
+VMware Tools). The New VM wizard leaves out the pages the
 original shows only for Citrix features (vGPU, cloud-config, LUN per VDI,
 copying BIOS strings).
 
@@ -947,16 +987,159 @@ asks for full colour.
 
 </details>
 
+<details>
+<summary><b>🩺 Health, load balancing and inventory</b></summary>
+
+- a **Health** tab on a pool and on a standalone server, and a **Health**
+  page over every connected pool (from the home page and the views menu
+  under the tree): what is wrong, how serious it is, why it matters, and
+  buttons for the actions of the console that fix it, with their usual
+  questions and permission checks. It looks at servers (CPU, memory,
+  control domain memory, versions, maintenance, clocks, certificates),
+  storage (space, over-allocation, broken or unplugged repositories,
+  default storage, disks attached to nothing, multipath), networks (bond
+  links, the management interface), VMs (old snapshots, guest tools, what
+  keeps a VM on its server, long halted), high availability and unread
+  alerts. What a server does not report is left out, never guessed. A
+  finding can be ignored for one object; each check and its threshold is
+  in **Options > Health**; a pool with errors has a red dot on its icon;
+  **Copy Report** and **Save Report** write Markdown;
+- **Pool > Balance Load**: each server's CPU and memory over the last 15
+  minutes, hour or day, and the VM migrations that would even them out, now
+  and after. Each move was checked with the server first. Moves can be
+  unticked, and nothing moves before Apply; then they run one at a time in
+  the Events panel, a failure stops the rest and Cancel stops after the
+  current one. VMs tagged `no-balance` never move, VMs that share a tag
+  `anti-affinity:<group>` are kept on different servers, and an HA pool must
+  still survive the failures it is set to;
+- **File > Export Inventory**: the contents of the pools as CSV files, in a
+  folder or one ZIP file, and **Export to CSV** on the Search tab for the
+  grid it shows. The files are UTF-8 with a header row; sizes are bytes,
+  times are UTC in ISO 8601, lists are joined with `; ` and what a server
+  does not say is empty. No password, key or storage configuration is
+  written. Names are written as they are, so a spreadsheet may read one that
+  starts with `=` as a formula: import the columns as text if other people
+  name your objects. The columns are stable: one may be added, and renaming
+  one is announced in the changelog.
+
+| File | One row per | Columns |
+|---|---|---|
+| `pools.csv` | pools and standalone servers | `pool`, `pool_uuid`, `description`, `coordinator`, `coordinator_uuid`, `servers`, `vms`, `running_vms`, `default_storage`, `default_storage_uuid`, `ha_enabled`, `ha_failures_to_tolerate`, `tags` |
+| `servers.csv` | servers | `pool`, `pool_uuid`, `name`, `uuid`, `description`, `hostname`, `address`, `coordinator`, `enabled`, `live`, `maintenance_mode`, `product`, `version`, `build`, `xen_version`, `kernel_version`, `cpu_model`, `cpu_sockets`, `cpus`, `memory_total_bytes`, `memory_free_bytes`, `running_vms`, `manufacturer`, `model`, `serial_number`, `started`, `tags` |
+| `server_nics.csv` | the servers' network interfaces | `pool`, `pool_uuid`, `server`, `server_uuid`, `name`, `uuid`, `device`, `mac`, `mtu`, `vlan`, `network`, `network_uuid`, `link`, `speed_mbit`, `management`, `ip_mode`, `ip`, `netmask`, `gateway`, `dns` |
+| `vms.csv` | VMs, without templates and snapshots | `pool`, `pool_uuid`, `name`, `uuid`, `description`, `power_state`, `server`, `server_uuid`, `home_server`, `vcpus`, `vcpus_max`, `memory_static_max_bytes`, `memory_dynamic_min_bytes`, `memory_dynamic_max_bytes`, `memory_actual_bytes`, `os`, `ip_addresses`, `guest_tools`, `guest_tools_version`, `boot_mode`, `ha_restart_priority`, `started`, `disks`, `disks_bytes`, `snapshots`, `tags` |
+| `vm_disks.csv` | the VMs' disks | `pool`, `pool_uuid`, `vm`, `vm_uuid`, `position`, `device`, `bootable`, `read_only`, `attached`, `disk`, `disk_uuid`, `size_bytes`, `storage`, `storage_uuid` |
+| `vm_interfaces.csv` | the VMs' network interfaces | `pool`, `pool_uuid`, `vm`, `vm_uuid`, `uuid`, `device`, `mac`, `mtu`, `network`, `network_uuid`, `attached`, `ip_addresses` |
+| `snapshots.csv` | snapshots | `pool`, `pool_uuid`, `vm`, `vm_uuid`, `name`, `uuid`, `description`, `taken`, `with_memory`, `scheduled`, `disks_bytes` |
+| `storage.csv` | storage repositories | `pool`, `pool_uuid`, `name`, `uuid`, `description`, `type`, `content`, `shared`, `default`, `server`, `connected`, `size_bytes`, `used_bytes`, `allocated_bytes`, `tags` |
+| `disks.csv` | virtual disks | `pool`, `pool_uuid`, `name`, `uuid`, `description`, `storage`, `storage_uuid`, `type`, `size_bytes`, `used_bytes`, `read_only`, `snapshot`, `snapshot_of_uuid`, `attached_to`, `changed_block_tracking`, `tags` |
+| `networks.csv` | networks | `pool`, `pool_uuid`, `name`, `uuid`, `description`, `bridge`, `vlan`, `nic`, `mtu`, `vm_interfaces`, `tags` |
+| `health.csv` | the findings of the health checks | `pool`, `pool_uuid`, `severity`, `area`, `check`, `object_type`, `object`, `object_uuid`, `finding`, `explanation`, `ignored` |
+
+</details>
+
+<details>
+<summary><b>💾 Backups</b></summary>
+
+**Tools > Backups** holds the backup jobs. A job backs up VMs of one saved
+server, chosen one by one, by tag, or both, to a folder of this computer or a
+share the system has mounted. There is no server component: the computer
+that runs ReXen Center reads the disks over HTTPS and writes the files.
+
+- **Modes.** *Full* writes the whole VM each time as an XVA file, which any
+  XCP-ng host imports without this console. *Incremental* writes a full
+  backup, then only the blocks changed since the last one, as VHD files, and
+  a new full one after `full_every` increments. The VM keeps running: a
+  snapshot is taken, read and removed. Incremental mode keeps its last
+  snapshot on the pool as the base of the next backup (on thick-provisioned
+  LVM storage it takes as much space as the disks); deleting it is safe and
+  makes the next backup a full one, and the Snapshots tab says so;
+- **Runs.** **Run Now**, or on a schedule (hourly, daily, weekly, in this
+  computer's time) that the operating system starts, see below. Runs of
+  the window are in the Events panel, with progress and Cancel;
+- **Retention.** The last `keep` restore points of each VM are kept. An
+  increment is never left without the points it needs, so incremental jobs
+  can hold up to a chain more. Nothing is removed before the new point is
+  complete;
+- **Checks.** Every file is hashed (SHA-256) and its structure checked while
+  it is written. A point is written under `*.tmp` and renamed when complete,
+  so a run that failed or was cancelled leaves nothing that looks like a
+  backup. **Verify Backup** reads a point and its chain again. A **restore
+  test** (**Test Restore**, or after each run of a job) restores the point,
+  starts the VM without a network, waits for its guest agent and destroys it;
+- **Restore.** **File > Restore from Backup** reads a folder, also one made on
+  another computer: no job or configuration is needed. The VM is always
+  restored as a new one, on the server, storage and networks you choose, and
+  the existing VM is never touched;
+- **Health** lists the running VMs that are in no snapshot schedule and no
+  enabled backup job.
+
+Not in a backup: the memory of a running or suspended VM (incremental mode),
+and the contents of a virtual TPM: a VM with one is restored with an empty
+TPM, and a disk encrypted with a key it held asks for its recovery key. The
+backup files are **not encrypted**: whoever reads the folder reads the disks.
+Incremental mode needs storage that keeps its disks as VHD (local, NFS, LVM;
+where the server cannot tell the differences the backup is a full one, and
+says so), and a server exports no VHD over 2040 GiB: use Full there.
+
+**Running on a schedule.** `rexencenter --backup` runs the jobs that are due
+and ends; start it every 15 minutes with the system's scheduler. **Tools >
+Backups > Schedule on This Computer** shows the entry to install (systemd,
+cron, launchd or Task Scheduler). It opens no window, needs no display, and
+connects with the saved servers, pinned certificates and passwords of the
+keyring, so it must run as you, with your keyring unlocked. A job missed
+while the computer was off runs once at the next start.
+
+```sh
+rexencenter --backup                    # the jobs that are due
+rexencenter --backup --job nightly      # this one, now
+rexencenter --backup --list             # the jobs and their next run
+```
+
+It exits with 0 when all went well or nothing was due, 1 when a VM's backup
+failed and 2 when a job could not run. `--backup-config <file>` reads another
+job file.
+
+The jobs are in `backups.toml` in the
+[configuration folder](#settings-passwords-and-logs). It can be written by
+hand; the window writes it anew when a job is changed there, without its
+comments:
+
+```toml
+[[job]]
+name = "nightly"
+server = "https://192.0.2.10"         # a saved server
+vms = ["web-01"]                      # names or UUIDs
+tags = ["backup"]                     # and every VM with one of these tags
+mode = "incremental"                  # or "full"
+destination = "/mnt/backups"
+schedule = { every = "day", at = "02:00" }  # "hour", "day", or "week" with days = ["sat"]
+keep = 14                             # restore points per VM
+full_every = 7                        # increments before the next full backup
+compress = true                       # gzip, on this computer
+concurrency = 2                       # VMs at the same time
+```
+
+`backup-state.toml` beside it remembers the last runs, and
+`logs/backup.jsonl` has one line per VM and run. None of them holds a password.
+
+</details>
+
 ## MCP server
 
 `rexencenter --mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io)
 server instead of the window, so an MCP client (Claude Code, Claude
 Desktop, any other) can read the saved servers' pools, hosts, VMs, storage,
 networks, alerts and performance data and, only when the configuration
-allows it, start, stop and snapshot the VMs it names. It speaks JSON-RPC
+allows it, change the VMs it names: lifecycle, snapshots, configuration,
+disks, migration, provisioning, tags and folders, in groups you switch on
+by name. Every write tool can say what it would do without doing it
+(`dry_run`), several changes go in one plan, and you choose who agrees to a
+change: the assistant passing `confirm: true`, a question in the MCP
+client, or a dialog in the running window. It speaks JSON-RPC
 over standard input and output (protocol revisions 2024-11-05 to
-2025-11-25); logs go to stderr and `logs/rexen-center-mcp.*.log`, never to
-stdout.
+2025-11-25), or [over HTTP](#mcp-over-http) with `--http`; logs go to
+stderr and `logs/rexen-center-mcp.*.log`, never to stdout.
 
 It uses the window's configuration folder, read only:
 
@@ -966,7 +1149,8 @@ It uses the window's configuration folder, read only:
 - it accepts only **pinned certificates** (`known_servers.toml`): an
   unknown or changed certificate is refused and `list_servers` says why.
   Connect once in the window to trust it;
-- it never changes the saved list, the pins or the keyring, and never sends
+- it never changes the saved list, the pins or the keyring (but for one
+  entry of its own, the token of the HTTP transport), and never sends
   a password, session reference or keyring detail to the client, the log
   or the audit log.
 
@@ -1013,6 +1197,131 @@ still work through the pipes an MCP client gives it.
 
 </details>
 
+<a id="mcp-over-http"></a>
+<details>
+<summary><b>Over HTTP: a client that cannot start the program, or on another machine</b></summary>
+
+`rexencenter --mcp --http` serves the same tools, resources, rules and
+audit log over MCP's Streamable HTTP, until it is stopped (Ctrl+C or
+SIGTERM), when it logs out of every server:
+
+```sh
+rexencenter --mcp --http 127.0.0.1:8765
+# MCP server listening on http://127.0.0.1:8765/mcp     (on stderr)
+```
+
+Without an address it listens on `127.0.0.1` and a free port, which it
+prints. Prefer stdio when the client can start the program itself: it opens
+no port.
+
+#### The token
+
+Every request needs a bearer token. It is made on the first start and kept
+in the system's keyring, never in a file; without a keyring the HTTP server
+does not start.
+
+```sh
+rexencenter --mcp-token            # prints it (and makes it, if there is none)
+rexencenter --mcp-token --rotate   # replaces it and prints the new one
+```
+
+A running server refuses the old token within a few seconds of `--rotate`.
+Whoever has the token can do everything `mcp.toml` allows, so treat it as a
+password. The release build for Windows has no console window: pipe the
+command to see what it prints (`rexencenter --mcp-token | Out-String` in
+PowerShell).
+
+#### Clients
+
+Claude Code:
+
+```sh
+claude mcp add --scope user --transport http rexen-center \
+  http://127.0.0.1:8765/mcp \
+  --header "Authorization: Bearer $(rexencenter --mcp-token)"
+```
+
+That writes the token into Claude Code's configuration. In a project's
+`.mcp.json`, name an environment variable instead:
+
+```json
+{
+  "mcpServers": {
+    "rexen-center": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer ${REXEN_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Claude Desktop starts local servers over stdio, so on the same machine use
+the stdio registration above. Its custom connectors connect from
+Anthropic's cloud, not from your computer, and do not reach a loopback or
+private address. To reach a ReXen Center on another machine, let it start a
+bridge such as [`mcp-remote`](https://github.com/punkpeye/mcp-remote) in
+`claude_desktop_config.json` (the space is in `env` because of a bug with
+spaces in `args` on Windows):
+
+```json
+{
+  "mcpServers": {
+    "rexen-center": {
+      "command": "npx",
+      "args": ["mcp-remote", "https://console.example:8765/mcp",
+               "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer <the token>" }
+    }
+  }
+}
+```
+
+#### Who may connect: `[http]` in `mcp.toml`
+
+```toml
+[http]
+# Serve an address other machines reach. Needs cert and key too.
+allow_remote = false
+# The certificate chain and its private key, PEM files (a relative path
+# starts at the folder of mcp.toml). With them, loopback is HTTPS as well.
+cert = "mcp.cert.pem"
+key = "mcp.key.pem"
+# Browser origins that may connect. Empty: no browser page.
+allowed_origins = []
+```
+
+Only this machine can connect unless `allow_remote = true` **and** there is
+a certificate; otherwise an address such as `0.0.0.0:8765` stops the start,
+with the reason. `allow_remote` exposes to your network a program that can
+read every configured pool and make every change `mcp.toml` allows, with the
+token as the only thing between: open the port in the firewall to the
+machines that need it only, keep the allow-lists short, and prefer an
+`approval` mode that asks a person. The certificate must be one the client
+trusts, and is read when the server starts.
+
+With `approval = "client"` the question reaches the person at the MCP
+client. With `approval = "window"` it appears in the ReXen Center window of
+the machine that **runs the server**: with a client on another machine, the
+person who approves has to be at the server's.
+
+#### Details
+
+- One endpoint, `/mcp`. `POST` takes one message (at most 1 MiB, no
+  batches) and answers with JSON, or with an event stream when the client
+  is asked something or the result takes more than 10 seconds. `DELETE`
+  ends the session. `GET` is `405`: the server sends nothing on its own,
+  and streams cannot be resumed.
+- Up to 32 sessions, each with its own plans and the VMs it made. When all
+  are taken, one unused for 10 minutes gives way to a new one; its client
+  gets `404` and initializes again.
+- A client that disconnects does not cancel the operation it started: it
+  ends, and the audit log has its result.
+- Refusals: `403` for an origin that is not listed, `401` without the right
+  token, `413` for a body over the limit, `503` when no session is free.
+
+</details>
+
 <details>
 <summary><b>Configuration, tools, resources and audit log</b></summary>
 
@@ -1029,17 +1338,39 @@ servers = ["192.0.2.10"]
 [writes]
 # The write tools exist only when this is true.
 enabled = false
+# The groups of write tools that exist. Without this line: `lifecycle` and
+# `snapshots`, with the tools they had before groups (and no plan tools).
+groups = ["lifecycle", "snapshots", "config", "disks", "migration",
+          "provisioning", "organization", "alerts"]
+# The tools that destroy a VM or a disk exist only when this is true.
+destructive = false
+# Who agrees to a change: "confirm", "client" or "window" (see Approval).
+approval = "confirm"
+# How long a proposed plan can still be run.
+plan_expiry_minutes = 15
 
 # Per server, the only VMs the write tools may touch: UUIDs, or names that
 # exactly one VM has. A server without an entry allows no write.
 [writes.allow]
 "192.0.2.10" = ["test-vm-01", "0b0b0b0b-0000-4000-8000-000000000003"]
+
+# Also every VM carrying one of these tags.
+[writes.allow_tags]
+"192.0.2.10" = ["mcp-managed"]
+
+# The SRs, networks and hosts a tool may use as a target (UUIDs, or names
+# that exactly one has). Without an entry, no tool that names one works.
+[writes.allow_targets]
+"192.0.2.10" = { srs = ["nfs-lab"], networks = ["lab-net"], hosts = ["host-2"] }
 ```
 
-An unknown key (a misspelt `enable = true`) stops the start with an error
-instead of leaving the server in another mode than intended. Optional
-timings: `connect_wait_seconds` (30), `operation_timeout_seconds` (600),
-`performance_wait_seconds` (60).
+An unknown key (a misspelt `enable = true`), group or approval mode stops
+the start with an error instead of leaving the server in another mode than
+intended. A file written before groups existed behaves exactly as it did:
+`enabled = true` alone lists the same eight tools. Optional timings:
+`connect_wait_seconds` (30), `operation_timeout_seconds` (600),
+`performance_wait_seconds` (60), `approval_wait_seconds` (300). The `[http]`
+section is described [above](#mcp-over-http).
 
 #### Tools
 
@@ -1048,11 +1379,12 @@ refused, listing their UUIDs). `server` (a saved address, pool name or pool
 UUID) may be left out when one server is configured; list tools without it
 cover every configured server. Read tools answer from the live cache the
 connection keeps through `event.from`, so they make no call to the server;
-`get_performance` reads the RRDs as the Performance tab does.
+`get_performance` reads the RRDs as the Performance tab does, and the
+health and balancing tools measure the servers' load as the window does.
 
 | Tool | What it returns or does |
 |---|---|
-| `list_servers` | The configured servers: status (or why one cannot connect), pool, API version, the write switch and allow-list |
+| `list_servers` | The configured servers: status (or why one cannot connect), pool, API version, the write switch, groups, approval mode, allow-lists and targets |
 | `get_pool` | Pool: coordinator, hosts, VM counts, default SR, HA |
 | `list_hosts`, `get_host` | Hosts: address, enabled, live, maintenance mode, memory, CPUs, versions, NICs, storage, running VMs |
 | `list_vms`, `get_vm` | VMs (filters: name, power state, host, tag; templates, snapshots and control domains on request): power state, host, vCPUs, memory, OS, IP addresses, disks, interfaces, snapshots, allowed operations |
@@ -1060,20 +1392,111 @@ connection keeps through `event.from`, so they make no call to the server;
 | `list_networks`, `get_network` | Networks: bridge, MTU, VLAN, NICs, VM interfaces |
 | `list_alerts` | Alerts newest first (filters: priority, object) |
 | `get_performance` | A host's or VM's recent data per data source (interval 5s, 1m, 1h or 1d; CPU in percent, memory in bytes, throughput in bytes per second) |
-| `vm_start`, `vm_shutdown` (`force` for a forced shutdown), `vm_reboot` (`force`), `vm_suspend`, `vm_resume` | VM lifecycle (**write**) |
-| `vm_snapshot` (`name`, `description`, `memory`), `vm_snapshot_revert`, `vm_snapshot_delete` | Snapshots (**write**) |
+| `get_vm_metrics_summary` | The average, minimum, maximum and latest of each of a VM's figures over a recent window, so a plan needs no raw series |
+| `list_templates`, `list_isos` | What a VM can be made from (vCPUs, memory, disks, whether an SR is needed), and the ISO libraries' images |
+| `list_tasks` | The operations running on the server now, by any client |
+| `get_health` | What the health checks of the window find (filters: severity, area, pool), with its thresholds and ignored findings |
+| `get_balance_recommendations` | The VM migrations that would balance a pool, checked with the server, and each host's load now and after; nothing is moved |
 
-Write tools are listed only when `[writes] enabled = true`, and each call
-must pass `confirm: true`. Before anything reaches the server a write is
-refused, with the reason, when: writes are disabled; there is no
-confirmation; the VM (for a snapshot, the VM it belongs to) is not in the
-server's allow-list; the window would not offer the operation now (power
-state, `allowed_operations`, a host to run on, an operation of this client
-already running on it); the pool's HA protects a VM to start or resume (the
-window checks the HA plan first); or the user's roles do not allow it (no
-role elevation here). Otherwise the operation runs exactly as from the
-window, and the tool waits for its end. Nothing that changes a host, pool,
-SR or network is a tool.
+The write tools, by group (a tool is listed only when its group is on):
+
+| Group | Tools |
+|---|---|
+| `lifecycle` | `vm_start`, `vm_shutdown` (`force` for a forced shutdown), `vm_reboot` (`force`), `vm_suspend`, `vm_resume`, `vm_pause`, `vm_unpause` |
+| `snapshots` | `vm_snapshot` (`name`, `description`, `memory`), `vm_snapshot_revert`, `vm_snapshot_delete` |
+| `config` | `vm_set_memory` (a fixed amount or a range; a change that restarts the VM needs `allow_reboot: true`), `vm_set_name_description`, `vm_cd_insert`, `vm_cd_eject`, `vm_vif_add`, `vm_vif_remove` |
+| `disks` | `vm_disk_add`, `vm_disk_attach`, `vm_disk_detach`, `vm_disk_resize` (grow only), `vm_disk_move`, `vm_disk_delete` (destructive; the VM must be halted, which is stricter than the window) |
+| `migration` | `vm_migrate` (a running VM to another server of its pool), `vm_move_storage` (every disk of a halted VM to another SR) |
+| `provisioning` | `vm_create_from_template`, `vm_clone` (a fast clone, or with `sr` a full copy), `vm_convert_to_template`, `vm_delete` (destructive; `delete_disks`, `delete_snapshots`) |
+| `organization` | `set_tags` (`add`, `remove`), `set_folder`, `set_custom_field` |
+| `alerts` | `alert_dismiss` |
+| (with `groups`) | `plan_propose`, `plan_execute`, `plan_list`, `plan_cancel` |
+
+Before anything reaches the server a write is refused, with the reason,
+when: writes are disabled, the tool's group is off, or it is destructive
+and `destructive` is not true; nobody agreed (see Approval); the VM (for a
+snapshot, the VM it belongs to) is not allowed, by `allow`, by a tag of
+`allow_tags`, or as a VM this session made; an SR, network or host it
+uses as a target is not in `allow_targets`; the window would not offer the
+operation now (power state, `allowed_operations`, a host to run on, room on
+the SR, an operation of this client already running on it); the pool's HA
+protects a VM to start or resume (the window checks the HA plan first); or
+the user's roles do not allow it (no role elevation here). Otherwise the
+operation runs exactly as from the window (the same request, so the same
+checks, rollbacks and history entry), and the tool waits for its end.
+
+- **Dry run.** Every write tool takes `dry_run: true`: it makes every
+  check and answers with what it would do (in words, the objects with
+  their UUIDs, the XAPI calls, what would be made and destroyed), or with
+  the refusal, and touches nothing. A dry run needs no agreement.
+- **New VMs.** A VM made by `vm_create_from_template` or `vm_clone` may be
+  changed by the same session, and is given the server's first
+  `allow_tags` tag so that it stays allowed afterwards (without one, the
+  tool says that it is allowed for the session only).
+- **Tags that allow.** A tag listed in `allow_tags` cannot be added or
+  removed with `set_tags`: an assistant cannot allow itself another VM.
+- **Disks of other VMs.** `vm_disk_attach` takes a free disk on an allowed
+  SR, or a disk of another allowed VM; the disk of a VM that no list names
+  is not attached, even while that VM is halted.
+- **Organization and alerts** work on any VM, host, SR, network or the
+  pool, on servers that have an `allow` or `allow_tags` entry.
+- Nothing that changes a host, pool, SR, network, HA, AD, vApp, schedule
+  or DR setting is a tool. Changing vCPUs is not one either: the window has
+  no such operation to reuse.
+
+#### Plans
+
+`plan_propose` takes a title, a rationale and up to 20 ordered steps, each
+a write tool and its arguments. Every step is checked at once, as a dry
+run, and gets a verdict: `ok`, `refused`, or `depends` when the only
+objection is the VM's present state and an earlier step of the plan
+changes that VM (a start after a shutdown), in which case that check is
+made when the step's turn comes. A plan with a refused step cannot be run.
+
+`plan_execute` runs an approved plan in order. Each step goes through all
+the checks again when its turn comes; the plan stops at the first step
+that fails, the steps before it stay done, and the answer has each step's
+result. A plan runs once, expires after `plan_expiry_minutes`, and is void
+when a VM it touches has disappeared or changed power state since it was
+proposed. `plan_list` shows the session's plans; `plan_cancel` drops one.
+
+#### Approval
+
+`[writes] approval` says who agrees to a change:
+
+| Mode | A single write call | A plan |
+|---|---|---|
+| `"confirm"` (default) | passes `confirm: true` | `plan_execute` passes `confirm: true` |
+| `"client"` | the MCP client asks you (MCP elicitation, protocol 2025-06-18 on) | the same, showing every step |
+| `"window"` | the running ReXen Center window asks you | the same, showing every step |
+
+With `"client"` or `"window"`, `confirm: true` alone is not enough: every
+write is shown to you first, a single call as a plan of one step. A client
+that cannot ask (no elicitation capability) is told so, and nothing runs;
+with no window running, `"window"` refuses with that reason.
+
+For the window, the `--mcp` process and the window are two programs of the
+same user, and exchange the request and your answer through
+`mcp-approvals/` in the configuration folder, which only you can open. The
+folder is made by an MCP server started with `approval = "window"`; a
+window writes nothing there for anyone else. The dialog names the client
+that asks (its `clientInfo`), the plan's title and rationale, and each
+step in words with what it makes and destroys and the exact tool and
+arguments. Your answer is bound to a hash of what the dialog showed: a
+request changed on the way cannot be approved, and an answer that is not
+for the plan the server holds runs nothing. You are asked every time.
+
+A worked example, with `approval = "window"`:
+
+1. You ask the assistant to give `db-01` more memory.
+2. It calls `get_vm_metrics_summary` and `get_vm`, then `plan_propose`
+   with "snapshot `before-memory`, set the memory to 12 GiB (with
+   `allow_reboot`), reboot". The answer has `ok` for each step.
+3. It calls `plan_execute`. The window shows **Approve an Assistant's
+   Changes** with the three steps; nothing has run.
+4. You click Approve. The steps run in order as entries of the Events
+   view, and the assistant gets each step's result. Reject instead, and
+   it is told that you rejected it.
 
 #### Resources
 
@@ -1091,19 +1514,23 @@ Every tool call and resource read appends one JSON line to
 `logs/mcp-audit.jsonl`: the time (UTC), the tool, its arguments (any
 argument whose name looks like a secret, such as `password`, `token` or
 `session`, is replaced by `[redacted]`), the server and object it resolved
-to, the outcome (`ok`, `refused` or `error`), the refusal or error text or
-the operation's end, and the duration.
+to, the outcome (`ok`, `dry_run`, `refused` or `error`), the refusal or error
+text or the operation's end, and the duration. A plan adds its proposal
+(with every step), a `plan_approval` line for each approval or rejection
+(with the plan's content, its hash and who was asked) and a line for each
+step it ran.
 
 #### Not supported yet
 
-There is no HTTP transport. It would be a second front end on the same
-server object (`xen_mcp::McpServer`): a local `hyper` listener taking the
-"Streamable HTTP" `POST` bodies to the same request handler, with a bearer
-token and the `Origin` check the specification asks for. The other
-operations (disks, storage, networking, pools, HA, migration and
-copy, vApps, scheduled snapshots, disaster recovery, folders and tags,
-devices, memory settings, performance alerts, dismissing alerts) are not
-tools yet; each could follow the write tools' pattern.
+Over HTTP there is no OAuth, and one token serves every client. The
+2026-07-28 revision of the protocol, whose HTTP transport has no sessions,
+is not spoken: the client must speak 2025-11-25 or an older one. Operations on
+hosts, pools, storage repositories, networks, HA, AD, vApps, scheduled
+snapshots and disaster recovery, a VM's vCPUs, GPUs, USB devices and
+vTPMs, migration to another pool, and performance alert settings are not
+tools. A plan's steps are checked against the present state, so a plan
+cannot use an object an earlier step makes (start a VM the plan
+creates): that takes two plans.
 
 </details>
 
@@ -1126,7 +1553,8 @@ It holds `settings.toml` (preferences, including `theme`, `language` and
 `check_for_updates`, and the saved servers),
 `known_servers.toml` (the trusted certificate fingerprint of each
 `host:port`), `update.toml` (the last update check and a skipped version,
-see [Updates](#updates)) and `logs/` (one file per day, the last 7 kept). Tools > Options
+see [Updates](#updates)), `backups.toml` and `backup-state.toml` (the backup
+jobs and their last runs) and `logs/` (one file per day, the last 7 kept). Tools > Options
 shows where it is.
 
 Passwords are never written to these files: with "Remember password" they go
@@ -1460,8 +1888,20 @@ end to end:
   link, a full disk and a file that ends early leaving no file, VM or
   disk; a corrupt manifest, a changed disk, an unlisted file and a bad
   signature found before anything is made; a signed package accepted; a
-  VMDK refused; in the window: the Export wizard's OVF pages, the Import
+  VMDK, a VHDX and a qcow2 imported with the source's content, and a package
+  as vSphere writes them; in the window: the Export wizard's OVF pages, the Import
   wizard on that OVA and on a disk image, and the formats it refuses;
+- the disk formats (`crates/xen-core/src/disk`), against small images made
+  with `qemu-img` and by a script (`tests/fixtures/disks/README.md`), each
+  with the SHA-256 of its content; random allocation patterns written and
+  read back; damaged and truncated files, which must fail with a message;
+- Import from VMware (`crates/vmware-import/tests`,
+  `crates/xen-core/tests/vmware.rs` and `crates/xenadmin/src/app/tests/vmware.rs`
+  in the window) from a mock vSphere server (`vmware_import::mock`, feature
+  `testing`) into the mock pool: the certificate, a wrong password, the VMs
+  that cannot be imported, two VMs with their disks' content, a failure and
+  the question after it, cancelling, a VM started meanwhile, a link that
+  breaks, and that every session is logged out and no call changes anything;
 - migrations and vApps against two mock pools (`xapi_mock::migrate`:
   `host.migrate_receive`, `VM.assert_can_migrate` and `VM.migrate_send`
   between mock servers in one process; `xapi_mock::appliance`: vApps that
@@ -1525,9 +1965,31 @@ end to end:
   the server; an allowed VM started, rebooted, suspended, resumed, shut
   down and snapshotted (taken, reverted, deleted); the audit log's line for
   every call; and no password or session reference in any response, the
-  audit log or the trace log. `crates/xenadmin/tests/mcp_stdio.rs` runs
+  audit log or the trace log. For the groups: a tool listed only with its
+  group and the destructive ones only with their switch; every new tool
+  refused without confirmation, for a VM no list names, for an SR, network
+  or host that is not an allowed target, when the window would not offer
+  it and for a read-only user, with no call reaching the server; every
+  new tool run against the mock with the server's state checked
+  afterwards; `dry_run` making no call; tags that allow a VM and cannot be
+  handed out. For plans: verdicts, the order of execution, a refused
+  step, a VM changed behind the plan, the stop at the first failure,
+  expiry; approval by `confirm`, by the client (accepted, declined, a
+  client that cannot ask) and by the window (approved, rejected, no
+  window, a request rewritten on the way), and the audit lines of each.
+  Over HTTP (`http.rs`, the same scripted client through `POST`s): a read,
+  a refused and an allowed write; each status (`400` to `503`); sessions
+  that are limited and do not see each other's plans; the approval asked on
+  the stream of the call, declined, accepted, answered by another session
+  and by nobody; a slow result, and one whose connection was lost; a
+  replaced token; TLS, and the addresses refused without it; and no token
+  or session id in a log, the audit log or a response (`http_secrets.rs`).
+  `app/tests/mcp_approval.rs` runs the real MCP server and the window
+  together: a plan approved and a call rejected in the dialog, and a
+  changed request that cannot be approved. `crates/xenadmin/tests/mcp_stdio.rs` runs
   `rexencenter --mcp` itself over real stdin and stdout and checks that the
-  configuration folder is only read;
+  configuration folder is only read, and `mcp_http.rs` that `--http` does not
+  start on an address that is not allowed or without a keyring;
 - the move from the former name (`crates/xen-core/src/migration.rs`, and
   `crates/xenadmin/tests/migration.rs` end to end with the real program):
   only the old folder (copied with its saved passwords, logs left out, the
@@ -1536,6 +1998,12 @@ end to end:
   settings; a locked keyring; and the product's name and subtitle in the
   window title, the About box, the home page, `--help` and the MCP server's
   `serverInfo`;
+- the backups (`crates/xen-core/src/backup_tests.rs`,
+  `crates/xen-core/tests/backup.rs`, `crates/xen-core/tests/backup_headless.rs`,
+  `crates/xenadmin/src/app/tests/backup.rs` in the window and
+  `crates/xenadmin/tests/backup_cli.rs`, which runs the program itself): full
+  and incremental runs, retention, damaged files, a full disk, cancelling,
+  restore and restore tests, against the mock's disks with changed blocks;
 - the updates (`crates/xen-update`, and `crates/xenadmin/src/app/tests/updates.rs`
   in the window), against a fake release server on the local machine, never
   the real one: version order (never a downgrade or a pre-release), the
@@ -1813,10 +2281,11 @@ same directory explains how to rebuild it with opam.
 |---|---|
 | `crates/xapi` | XAPI client. Its hand-written core covers the transport, session, `event.from`, errors, dates, lenient decoding, TLS certificate pinning and the streamed file transfers of the HTTP handlers (`http`: downloads read piece by piece; uploads written by hand on their own connection, read from the file one buffer at a time while the server's answer is read, the connection closed at once on any failure or cancel). `src/generated/` holds every API class, record, enum and call, generated from the pinned datamodel. |
 | `crates/xapi-codegen` | The generator for `crates/xapi/src/generated/`, and the pinned datamodel in `data/`. |
-| `crates/xen-core` | UI-independent backend: the connection manager and per-connection actors (login, TOFU, redirect, heartbeat, reconnection), the live object cache (one map per class), its tree and the facts derived from it (VM home, SR state, host memory, NIC and network names), the VM and host operations (when each is offered, how each runs as XAPI tasks), VM creation, templates, snapshots and disks (`provisioning`, `provision_run`), storage (`storage`, `storage_run`), networking (`network`, `network_run`), pools and pool and server settings (`pool`, `properties`, `pool_run`), high availability and Active Directory (`ha`, `ad`, `ha_run`), XVA files and the import and export wizards' rules (`xva`: the streaming verifier, XXH64, `ova.xml`, `.gz`) and the transfers (`xva_run`), OVF/OVA packages and disk images (`ovf`: the descriptor read with roxmltree and written with quick-xml; `ovf_package`: folders and OVAs, manifests and signatures; `ova`: tar; `disk_image`: VHD, raw, ISO and the formats refused; `ovf_rules`: the wizards' rules) and their transfers (`ovf_run`), the Migrate / Move / Copy wizard's rules and runs (`migrate`, `migrate_run`), vApps (`vapp`, `vapp_run`), scheduled snapshots (`vmss`, `vmss_run`) and disaster recovery (`dr`, `dr_run`), folders, tags and custom fields (`org`, `org_run`), GPUs, USB, vTPMs and memory settings (`devices`, `memory`, `devices_run`), the external SSH and Remote Desktop consoles (`consoles`) and searches (`search`: the model and the `.xensearch` XML; `search_eval`: properties, filters, grouping, views and built-in searches; `search_metrics`: the Search tab's figures), the consoles (finding a VM's console, opening it, reconnecting), the performance feeds and default graphs, alerts and the perfmon settings, the RBAC check, the operation history, settings, known servers and the keyring store. |
+| `crates/xen-core` | UI-independent backend: the connection manager and per-connection actors (login, TOFU, redirect, heartbeat, reconnection), the live object cache (one map per class), its tree and the facts derived from it (VM home, SR state, host memory, NIC and network names), the VM and host operations (when each is offered, how each runs as XAPI tasks), VM creation, templates, snapshots and disks (`provisioning`, `provision_run`), storage (`storage`, `storage_run`), networking (`network`, `network_run`), pools and pool and server settings (`pool`, `properties`, `pool_run`), high availability and Active Directory (`ha`, `ad`, `ha_run`), XVA files and the import and export wizards' rules (`xva`: the streaming verifier, XXH64, `ova.xml`, `.gz`) and the transfers (`xva_run`), OVF/OVA packages and disk images (`ovf`: the descriptor read with roxmltree and written with quick-xml; `ovf_package`: folders and OVAs, manifests and signatures; `ova`: tar; `disk_image`: VHD, raw, ISO and the formats refused; `ovf_rules`: the wizards' rules) and their transfers (`ovf_run`), the Migrate / Move / Copy wizard's rules and runs (`migrate`, `migrate_run`), vApps (`vapp`, `vapp_run`), scheduled snapshots (`vmss`, `vmss_run`), backups (`backup`: the jobs, schedules, chains and retention; `backup_files`: hashing, checking and locking; `backup_run`; `backup_headless`: `--backup`) and disaster recovery (`dr`, `dr_run`), folders, tags and custom fields (`org`, `org_run`), GPUs, USB, vTPMs and memory settings (`devices`, `memory`, `devices_run`), the external SSH and Remote Desktop consoles (`consoles`) and searches (`search`: the model and the `.xensearch` XML; `search_eval`: properties, filters, grouping, views and built-in searches; `search_metrics`: the Search tab's figures), the consoles (finding a VM's console, opening it, reconnecting), the performance feeds and default graphs, alerts and the perfmon settings, the RBAC check, the operation history, settings, known servers and the keyring store. |
 | `crates/xen-rrd` | XAPI performance data: the `rrd_updates`, `host_rrds` and `vm_rrds` client (JSON or XML, the session reference kept out of logs and errors), their parsers, and the four archives the graphs draw from. |
 | `crates/xen-vnc` | VNC client for XAPI consoles: the `CONNECT` tunnel, the RFB protocol and decoders, the framebuffer, XT scancodes, and a fake guest console for tests (feature `testing`). Its ZRLE decoder derives from [vnc-rs](https://github.com/HsuJv/vnc-rs) 0.6.1 (MIT, see `crates/xen-vnc/LICENSE-vnc-rs`). |
-| `crates/xen-mcp` | The MCP server (`rexencenter --mcp`): the JSON-RPC stdio transport, the tools and resources over `xen-core`'s cache and operations, `mcp.toml`, the write rules and the audit log. |
+| `crates/xen-mcp` | The MCP server (`rexencenter --mcp`): the JSON-RPC handler with its stdio and HTTP transports, the HTTP token, the tools and resources over `xen-core`'s cache and operations, `mcp.toml`, the write rules and the audit log. |
+| `crates/vmware-import` | A small read-only vSphere client for Import from VMware: login, the list of VMs and their devices, why one cannot be imported, datastore files read by ranges over HTTPS with retries, logout; and a mock vSphere server for tests (feature `testing`). |
 | `crates/xen-update` | The updates: the GitHub release check and download (reqwest over rustls, the system's certificate authorities and proxy), semantic version comparison, how the running copy was installed (`method`: a platform-neutral core over a probe of the system), the package for that method and architecture, the SHA-256 check against `SHA256SUMS` and the release key's minisign signature of it (`signature`), the daily throttle and skipped version (`update.toml`), the in-place swap with rollback and the installer hand-over (`apply`), the flow the window drives (`updater`), and a fake release server for tests (feature `testing`). |
 | `crates/xenadmin` | The egui/eframe desktop app, built as the `rexencenter` program; its message catalogue's English export and translation guide are in `locales/`. |
 | `packaging/` | The release package scripts and the icon: SVG sources, the eight concepts, rendered sizes and the renderer (not a crate). |
@@ -1824,7 +2293,7 @@ same directory explains how to rebuild it with opam.
 | `crates/xapi-mock` | Test-only mock XAPI server. |
 | `docs/screenshots/` | The README's screenshots, rendered from the mock server (see "Development and tests"). |
 
-`xapi`, `xen-rrd`, `xen-vnc`, `xen-core`, `xen-mcp` and `xen-update` do not depend on egui. The app runs a tokio runtime on
+`xapi`, `xen-rrd`, `xen-vnc`, `vmware-import`, `xen-core`, `xen-mcp` and `xen-update` do not depend on egui. The app runs a tokio runtime on
 background threads and keeps eframe on the main thread. It sends `Command`s to
 the backend over an mpsc channel and reads an immutable `Arc<AppState>`
 snapshot each frame (every connection, the operation history and the
