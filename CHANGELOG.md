@@ -5,8 +5,16 @@ All notable changes to ReXen Center. Versions follow the workspace version in
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-23
+
+More MCP write tools with plans a person approves, and MCP over HTTP; health
+checks and load balancing for pools; scheduled backups and restore; and
+import from VMware and of VMDK, VHDX and qcow2 disks.
+
 - **MCP: more write tools, dry run and plans you approve**
-  (for [#17](https://github.com/carcamano/rexen-center/issues/17)): the
+  ([#25](https://github.com/carcamano/rexen-center/pull/25), by
+  [@Bigous](https://github.com/Bigous), for
+  [#17](https://github.com/carcamano/rexen-center/issues/17)): the
   MCP server could read everything but only start, stop and snapshot the
   allowed VMs. Write tools now come in groups switched on by name in
   `mcp.toml` (`groups`): `lifecycle` (plus pause and unpause),
@@ -32,7 +40,9 @@ All notable changes to ReXen Center. Versions follow the workspace version in
   it did. Not in this change: a tool to change vCPUs (the window has no
   such operation to reuse).
 - **MCP over HTTP**
-  (for [#26](https://github.com/carcamano/rexen-center/issues/26)):
+  ([#25](https://github.com/carcamano/rexen-center/pull/25), by
+  [@Bigous](https://github.com/Bigous), for
+  [#26](https://github.com/carcamano/rexen-center/issues/26)):
   `rexencenter --mcp --http [<address>:<port>]` serves the same tools,
   rules and audit log over MCP's Streamable HTTP, for a client that cannot
   start the program or runs on another machine. Every request needs a
@@ -44,7 +54,9 @@ All notable changes to ReXen Center. Versions follow the workspace version in
   plans and VMs, and `approval = "client"` asks on the stream of the call
   that waits. stdio stays the default and is unchanged.
 - **Health checks, a load balancing advisor and an inventory export**
-  (for [#20](https://github.com/carcamano/rexen-center/issues/20)): a
+  ([#25](https://github.com/carcamano/rexen-center/pull/25), by
+  [@Bigous](https://github.com/Bigous), for
+  [#20](https://github.com/carcamano/rexen-center/issues/20)): a
   **Health** tab on a pool and on a standalone server, and a **Health**
   page over every connected pool, say what is wrong, why it matters and
   offer the console's own actions that fix it. The checks cover servers,
@@ -61,7 +73,9 @@ All notable changes to ReXen Center. Versions follow the workspace version in
   `get_balance_recommendations`. Not in this change: automatic balancing
   and packing VMs onto fewer servers.
 - **Scheduled backups and restore**
-  (for [#18](https://github.com/carcamano/rexen-center/issues/18)):
+  ([#25](https://github.com/carcamano/rexen-center/pull/25), by
+  [@Bigous](https://github.com/Bigous), for
+  [#18](https://github.com/carcamano/rexen-center/issues/18)):
   **Tools > Backups** makes backup jobs that write VMs, chosen by name or
   tag, to a folder or a mounted share, whole (XVA) or incrementally (a full
   backup, then VHD files with the changed blocks), with retention that never
@@ -76,7 +90,9 @@ All notable changes to ReXen Center. Versions follow the workspace version in
   destinations (mount them), restoring single files, and the contents of
   virtual TPMs.
 - **Import from VMware, and VMDK, VHDX and qcow2 disks**
-  (for [#19](https://github.com/carcamano/rexen-center/issues/19)): the
+  ([#25](https://github.com/carcamano/rexen-center/pull/25), by
+  [@Bigous](https://github.com/Bigous), for
+  [#19](https://github.com/carcamano/rexen-center/issues/19)): the
   Import wizard refused these disks, so an OVA exported from vSphere could
   not be imported. It now takes them alone or in an OVF/OVA package and
   converts them while they upload, without an external converter or a
