@@ -150,6 +150,7 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("vm.set_memory_limits", "vm-admin"),
     ("vm.set_vcpus_max", "vm-admin"),
     ("vm.set_vcpus_at_startup", "vm-admin"),
+    ("vm.set_vcpus_number_live", "vm-admin"),
     ("vm.set_hvm_boot_params", "vm-admin"),
     ("vm.set_platform", "vm-admin"),
     ("vm.set_other_config", "vm-admin"),

@@ -17,6 +17,7 @@ use xen_core::org::{self, CustomFieldType, CustomFieldValue, OrgObject, OrgReque
 use xen_core::provisioning::{
     self, BootMode, CopyMode, DiskSource, DiskSpec, InstallMedia, NewVmDisk, NewVmSpec, NewVmVif,
 };
+use xen_core::vcpus::{self, VcpuAccess, VcpuBlock, VcpuChange};
 use xen_core::{ActionRequest, ConnectionModel, ConnectionView, VmAction, devices, migrate};
 
 use crate::server::{Args, Call, McpServer, SessionState, Slot, ToolError, resolve};
@@ -67,6 +68,12 @@ pub(crate) enum Ask {
         dynamic_max: Option<u64>,
         static_max: Option<u64>,
         allow_reboot: bool,
+    },
+    SetVcpus {
+        vm: String,
+        vcpus: Option<u64>,
+        max: Option<u64>,
+        cores: Option<u64>,
     },
     SetNames {
         vm: String,
@@ -305,6 +312,25 @@ pub(crate) fn parse(name: &str, args: &Args<'_>) -> Result<Ask, ToolError> {
                 }
             }
             ask
+        }
+        "vm_set_vcpus" => {
+            only(args, &["vm", "vcpus", "max_vcpus", "cores_per_socket"])?;
+            let (vcpus, max, cores) = (
+                args.u64("vcpus")?,
+                args.u64("max_vcpus")?,
+                args.u64("cores_per_socket")?,
+            );
+            if vcpus.is_none() && max.is_none() && cores.is_none() {
+                return Err(ToolError::Invalid(
+                    "give 'vcpus', 'max_vcpus' or 'cores_per_socket'".into(),
+                ));
+            }
+            Ask::SetVcpus {
+                vm: vm()?,
+                vcpus,
+                max,
+                cores,
+            }
         }
         "vm_set_name_description" => {
             only(args, &["vm", "name", "description"])?;
@@ -844,6 +870,122 @@ pub(crate) async fn check(
     Ok(prepared)
 }
 
+/// `vm_set_vcpus`: `numbers` are the vCPUs, the maximum and the cores per
+/// socket, as given.
+fn set_vcpus(
+    ctx: &Ctx<'_>,
+    call: &mut Call,
+    query: &str,
+    numbers: [Option<u64>; 3],
+) -> Result<Prepared, ToolError> {
+    let model = ctx.model();
+    let (vm_ref, vm) = ctx.allowed_guest(call, query)?;
+    let name = &vm.name_label;
+    let busy = ctx.busy(&vm_ref);
+    let access = vcpus::access(model, &vm);
+    if busy || !vcpus::applies(&vm) {
+        return Err(not_offered(&vm, "a vCPU change", busy));
+    }
+    if let VcpuAccess::Blocked(why) = access {
+        let why = match why {
+            VcpuBlock::State => {
+                return Err(not_offered(&vm, "a vCPU change", busy));
+            }
+            VcpuBlock::License => "the server's licence does not allow it",
+            VcpuBlock::Windows => "Windows guests do not support it",
+            VcpuBlock::NotOffered => {
+                "the server does not offer changing_VCPUs_live for it: its guest tools do not report support, or another operation is running on it"
+            }
+        };
+        return Err(ToolError::NotOffered(format!(
+            "vCPUs cannot be added to '{name}' while it is running ({why}); they can be changed when it is halted"
+        )));
+    }
+    let [count, max, cores] = numbers;
+    let count = count.map(|n| signed(n, "vcpus")).transpose()?;
+    let max = max.map(|n| signed(n, "max_vcpus")).transpose()?;
+    let cores = cores.map(|n| signed(n, "cores_per_socket")).transpose()?;
+    let current_cores = vcpus::cores_per_socket(&vm);
+    let live = access == VcpuAccess::Live;
+    let (new_max, new_count, new_cores) = if live {
+        if max.is_some_and(|m| m != vm.vcpus_max) || cores.is_some_and(|c| c != current_cores) {
+            return Err(ToolError::Refused(format!(
+                "'{name}' is running: its maximum number of vCPUs ({}) and its topology change only while it is halted",
+                vm.vcpus_max
+            )));
+        }
+        let n = count.unwrap_or(vm.vcpus_at_startup);
+        if n < vm.vcpus_at_startup {
+            return Err(ToolError::Refused(format!(
+                "'{name}' has {} vCPUs and cannot lose any while it is running",
+                vm.vcpus_at_startup
+            )));
+        }
+        if n > vm.vcpus_max {
+            return Err(ToolError::Refused(format!(
+                "'{name}' can have at most {} vCPUs while it is running; halt it to raise the maximum",
+                vm.vcpus_max
+            )));
+        }
+        (vm.vcpus_max, n, current_cores)
+    } else {
+        let hotplug = vcpus::supports_hotplug(model, &vm);
+        let new_max = match (max, count) {
+            (Some(m), _) => m,
+            (None, Some(n)) if !hotplug => n,
+            (None, Some(n)) => vm.vcpus_max.max(n),
+            (None, None) => vm.vcpus_max,
+        };
+        let new_count = match count {
+            Some(n) => n,
+            None if !hotplug => new_max,
+            None => vm.vcpus_at_startup.min(new_max),
+        };
+        let limit = vcpus::max_allowed(model, &vm);
+        if !(1 <= new_count && new_count <= new_max && new_max <= limit) {
+            return Err(ToolError::Refused(format!(
+                "the vCPUs must satisfy 1 <= vcpus <= max_vcpus <= {limit} (the most this VM may have)"
+            )));
+        }
+        let new_cores = match cores {
+            Some(c) if !vcpus::topologies(new_max).contains(&c) => {
+                return Err(ToolError::Refused(format!(
+                    "{c} cores per socket do not suit a maximum of {new_max} vCPUs: give one of {:?}",
+                    vcpus::topologies(new_max)
+                )));
+            }
+            Some(c) => c,
+            None => vcpus::fit_topology(new_max, current_cores),
+        };
+        (new_max, new_count, new_cores)
+    };
+    let Some(change) = VcpuChange::new(&vm_ref, &vm, new_max, new_count, new_cores) else {
+        return Err(ToolError::Invalid(
+            "the VM already has these vCPUs: nothing would change".into(),
+        ));
+    };
+    let summary = if live {
+        format!(
+            "raise the vCPUs of the running VM '{name}' from {} to {new_count}, without a restart",
+            vm.vcpus_at_startup
+        )
+    } else {
+        format!(
+            "set the vCPUs of VM '{name}' to {new_count} (maximum {new_max}, {new_cores} per socket)"
+        )
+    };
+    let request = ActionRequest::Device(Box::new(devices::DeviceRequest::SetVcpus(change)));
+    let mut p = ctx.on_vm(&vm_ref, &vm, request, summary);
+    p.follow = Follow::Check(Box::new(move |m| {
+        m.vms.get(&vm_ref).is_some_and(|v| {
+            v.vcpus_max == new_max
+                && v.vcpus_at_startup == new_count
+                && vcpus::cores_per_socket(v) == new_cores
+        })
+    }));
+    Ok(p)
+}
+
 fn build(ctx: &Ctx<'_>, call: &mut Call, ask: Ask) -> Result<Prepared, ToolError> {
     let model = ctx.model();
     match ask {
@@ -1045,6 +1187,12 @@ fn build(ctx: &Ctx<'_>, call: &mut Call, ask: Ask) -> Result<Prepared, ToolError
             }
             Ok(p)
         }
+        Ask::SetVcpus {
+            vm,
+            vcpus,
+            max,
+            cores,
+        } => set_vcpus(ctx, call, &vm, [vcpus, max, cores]),
         Ask::SetNames {
             vm,
             name,

@@ -14,6 +14,7 @@ use xen_core::objects::{self, VmKind};
 use xen_core::provisioning::{
     self as prov, BootMode, DiskSource, InstallMedia, NewVmDisk, NewVmSpec, NewVmVif,
 };
+use xen_core::vcpus::topologies;
 use xen_core::{AppState, ConnectionId, ConnectionModel, ConnectionView};
 
 use crate::controls::{ButtonRole, dialog_buttons};
@@ -1425,7 +1426,7 @@ fn default_vifs(model: &ConnectionModel, template: &VmRecord) -> Vec<NewVmVif> {
 }
 
 /// The largest host: (physical CPUs, total memory, free memory).
-fn host_limits(model: &ConnectionModel) -> (i64, i64, i64) {
+pub fn host_limits(model: &ConnectionModel) -> (i64, i64, i64) {
     let mut out = (0, 0, 0);
     for host in model.hosts.values() {
         let cpus = host
@@ -1442,16 +1443,7 @@ fn host_limits(model: &ConnectionModel) -> (i64, i64, i64) {
     out
 }
 
-/// Cores-per-socket choices for `vcpus` (`CPUTopologyComboBox`): divisors
-/// leaving at most 16 sockets.
-pub fn topologies(vcpus: i64) -> Vec<i64> {
-    let v: Vec<i64> = (1..=vcpus.max(1))
-        .filter(|c| vcpus % c == 0 && vcpus / c <= 16)
-        .collect();
-    if v.is_empty() { vec![vcpus.max(1)] } else { v }
-}
-
-fn topology_text(vcpus: i64, cores: i64) -> String {
+pub fn topology_text(vcpus: i64, cores: i64) -> String {
     fill(
         prov_strings().topology_text,
         &[
@@ -1502,8 +1494,6 @@ mod tests {
         let user = &m.vms[&Ref::new("OpaqueRef:vm-template-user")];
         assert!(media_options(&m, user).disabled);
         assert_eq!(template_category(debian), "Debian");
-        assert_eq!(topologies(4), vec![1, 2, 4]);
-        assert_eq!(topologies(32), vec![2, 4, 8, 16, 32]);
         assert!(valid_mac("02:12:34:56:78:9a"));
         assert!(!valid_mac("02:12:34:56:78"));
     }

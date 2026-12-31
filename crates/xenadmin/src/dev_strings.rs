@@ -18,6 +18,7 @@ use xen_core::devices::{
 };
 use xen_core::memory::{DmcUnavailable, MemoryConfirm};
 use xen_core::operations::DeviceKind;
+use xen_core::vcpus::VcpuBlock;
 
 use crate::i18n::fill;
 use crate::locale::string_table;
@@ -145,6 +146,32 @@ string_table! {
     vtpm_remove_halt = "You need to shut down the VM before you can remove this vTPM.",
     close = "Close",
     // ---- memory -----------------------------------------------------------------
+    // ---- the VM Properties' CPU page (`CPUMemoryEditPage`) -------------------
+    page_cpu = "CPU",
+    cpu_sub = "{n} vCPU(s)",
+    /// The original's, without the priority, which is not here.
+    cpu_rubric = "Specify the number of vCPUs and their topology.",
+    cpu_rubric_hotplug = "If the initial number of vCPUs is set lower than the maximum number, more vCPUs can be added to the virtual machine while it is running.",
+    cpu_count = "Number of vCPUs:",
+    cpu_max = "Maximum number of vCPUs:",
+    cpu_initial = "Initial number of vCPUs:",
+    cpu_current = "Current number of vCPUs:",
+    cpu_topology = "Topology:",
+    /// The original's, without the priority.
+    cpu_max_read_only = "The maximum number of vCPUs and the topology can only be changed when the VM is shut down.",
+    /// This console's own.
+    cpu_live = "vCPUs are added at once, without a restart. They cannot be removed while the VM is running.",
+    /// This console's own.
+    cpu_live_at_max = "The VM already has its maximum number of vCPUs. Shut it down to raise the maximum.",
+    cpu_only_halted = "The vCPUs can only be changed when the VM is shut down.",
+    /// This console's own.
+    cpu_license = "The server's license does not allow vCPUs to be added to a running VM.",
+    /// This console's own.
+    cpu_windows = "vCPUs cannot be added to a Windows VM while it is running.",
+    /// This console's own.
+    cpu_not_offered = "The server does not offer to add vCPUs to this VM now: its guest tools do not report support for it, or another operation is running on the VM.",
+    cpu_host_warning = "There are no servers with enough physical CPUs to start the VM.",
+
     mem_edit = "Edit...",
     mem_title = "Memory Settings",
     mem_rubric = "Set a fixed memory for this VM, or set a memory range and allow the VM's memory allocation to be adjusted automatically.",
@@ -229,6 +256,8 @@ string_table! {
     op_vtpm_attach = "Attaching a new vTPM to VM '{vm}'",
     op_vtpm_remove = "Removing a vTPM from VM '{vm}'",
     op_memory = "Changing memory settings for {vm}...",
+    /// This console's own.
+    op_vcpus = "Changing vCPU settings for {vm}...",
     /// This console's own.
     op_enable_rdp = "Turning on Remote Desktop on '{vm}'",
     step_shutting_down = "Shutting down VM",
@@ -340,6 +369,17 @@ pub fn dmc_text(u: DmcUnavailable) -> String {
     }
 }
 
+/// Why the CPU page is read-only.
+pub fn vcpu_block_text(b: VcpuBlock) -> &'static str {
+    let s = dev_strings();
+    match b {
+        VcpuBlock::State => s.cpu_only_halted,
+        VcpuBlock::License => s.cpu_license,
+        VcpuBlock::Windows => s.cpu_windows,
+        VcpuBlock::NotOffered => s.cpu_not_offered,
+    }
+}
+
 /// The question before a memory change reboots VMs.
 pub fn memory_confirm_text(c: MemoryConfirm) -> &'static str {
     let s = dev_strings();
@@ -378,6 +418,7 @@ pub fn device_title(kind: &DeviceKind) -> String {
         DeviceKind::AddVtpm { vm } => fill(s.op_vtpm_attach, &[("vm", vm)]),
         DeviceKind::RemoveVtpm { vm } => fill(s.op_vtpm_remove, &[("vm", vm)]),
         DeviceKind::Memory { vm } => fill(s.op_memory, &[("vm", vm)]),
+        DeviceKind::Vcpus { vm } => fill(s.op_vcpus, &[("vm", vm)]),
         DeviceKind::EnableRdp { vm } => fill(s.op_enable_rdp, &[("vm", vm)]),
     }
 }

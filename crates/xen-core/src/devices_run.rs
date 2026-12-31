@@ -10,6 +10,7 @@ use crate::devices::{DeviceRequest, DeviceRestriction, UPSTREAM_QEMU, forbidden}
 use crate::memory::MemoryChange;
 use crate::operations::{Span, TaskOutcome, run_task};
 use crate::storage_run::model;
+use crate::vcpus::{CORES_PER_SOCKET, VcpuChange};
 
 /// Runs an F14a request.
 pub(crate) async fn run(
@@ -129,6 +130,7 @@ pub(crate) async fn run(
             Err(e) => failed(e),
         },
         DeviceRequest::SetMemory(change) => set_memory(shared, connection, op, s, change).await,
+        DeviceRequest::SetVcpus(change) => set_vcpus(shared, connection, op, s, change).await,
         DeviceRequest::EnableRdp { vm } => {
             let args = std::collections::HashMap::new();
             match xapi::vm::call_plugin(s, vm, "guest-agent-operation", "request-rdp-on", &args)
@@ -304,6 +306,58 @@ async fn set_memory(
         return started;
     }
     match set {
+        Ok(()) => TaskOutcome::Succeeded,
+        Err(e) => TaskOutcome::Failed(e),
+    }
+}
+
+/// `ChangeVCPUSettingsAction`: a running VM gets more vCPUs live; a halted
+/// one its numbers, in the order that keeps the number it starts with at
+/// most the maximum, then the topology.
+async fn set_vcpus(
+    shared: &Shared,
+    connection: ConnectionId,
+    op: OperationId,
+    s: &Session,
+    c: &VcpuChange,
+) -> TaskOutcome {
+    let m = model(shared, connection);
+    let Some(rec) = m.get(&c.vm) else {
+        return TaskOutcome::Failed(gone("VM", c.vm.as_str()));
+    };
+    if rec.power_state != VmPowerState::Halted {
+        // It may have started, or gained vCPUs, since the change was made.
+        if rec.power_state != VmPowerState::Running || !c.live_ok(rec) {
+            return TaskOutcome::Failed(xapi::Error::Api {
+                code: "VM_BAD_POWER_STATE".into(),
+                params: vec![
+                    c.vm.to_string(),
+                    "halted".into(),
+                    rec.power_state.as_str().to_lowercase(),
+                ],
+            });
+        }
+        let start = xapi::vm::async_set_vcpus_number_live(s, &c.vm, c.at_startup);
+        return run_task(shared, op, s, start, Span::FULL, false).await;
+    }
+    let set = async {
+        if c.max != rec.vcpus_max || c.at_startup != rec.vcpus_at_startup {
+            if c.at_startup < rec.vcpus_at_startup {
+                xapi::vm::set_vcpus_at_startup(s, &c.vm, c.at_startup).await?;
+                xapi::vm::set_vcpus_max(s, &c.vm, c.max).await?;
+            } else {
+                xapi::vm::set_vcpus_max(s, &c.vm, c.max).await?;
+                xapi::vm::set_vcpus_at_startup(s, &c.vm, c.at_startup).await?;
+            }
+        }
+        if let Some(cores) = c.cores_per_socket {
+            let mut platform = xapi::vm::get_platform(s, &c.vm).await?;
+            platform.insert(CORES_PER_SOCKET.into(), cores.to_string());
+            xapi::vm::set_platform(s, &c.vm, &platform).await?;
+        }
+        Ok(())
+    };
+    match set.await {
         Ok(()) => TaskOutcome::Succeeded,
         Err(e) => TaskOutcome::Failed(e),
     }

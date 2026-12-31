@@ -141,6 +141,7 @@ fn every_new_tool() -> Vec<(&'static str, Value)> {
             "vm_set_memory",
             json!({"vm": "build-runner", "memory_bytes": 4294967296u64}),
         ),
+        ("vm_set_vcpus", json!({"vm": "build-runner", "vcpus": 4})),
         (
             "vm_set_name_description",
             json!({"vm": "db-01", "description": "the database"}),
@@ -304,6 +305,7 @@ async fn the_new_tools_run_through_the_windows_operations() {
     // Each tool and the call that shows the window's operation ran.
     let expected = [
         "VM.set_memory_limits",
+        "VM.set_VCPUs_max",
         "VM.set_name_description",
         "Async.VBD.insert",
         "Async.VBD.eject",
@@ -572,7 +574,7 @@ async fn the_new_tools_run_through_the_windows_operations() {
             l["outcome"] == "ok" && xen_mcp::writes::spec(l["tool"].as_str().unwrap()).is_some()
         })
         .collect();
-    assert_eq!(done.len(), 14 + 12);
+    assert_eq!(done.len(), 15 + 12);
     assert!(
         done.iter().all(
             |l| l["detail"].as_str().unwrap().ends_with("succeeded") && l["server"].is_string()
@@ -591,6 +593,7 @@ fn every_vm_tool(vm: &str, sr: &str) -> Vec<(&'static str, Value)> {
             "vm_set_memory",
             json!({"vm": vm, "memory_bytes": 1073741824u64}),
         ),
+        ("vm_set_vcpus", json!({"vm": vm, "vcpus": 1})),
         ("vm_set_name_description", json!({"vm": vm, "name": "x"})),
         ("vm_cd_insert", json!({"vm": vm, "iso": "debian-12.iso"})),
         ("vm_cd_eject", json!({"vm": vm})),
@@ -835,6 +838,31 @@ async fn the_new_tools_are_refused_by_every_rule_without_a_call() {
             "vm_set_memory",
             json!({"vm": "db-01", "memory_bytes": 1u64, "dynamic_min_bytes": 1u64}),
             "give memory_bytes (a fixed amount), or",
+        ),
+        (
+            "vm_set_vcpus",
+            json!({"vm": "db-01"}),
+            "give 'vcpus', 'max_vcpus' or 'cores_per_socket'",
+        ),
+        (
+            "vm_set_vcpus",
+            json!({"vm": "db-01", "vcpus": 4}),
+            "nothing would change",
+        ),
+        (
+            "vm_set_vcpus",
+            json!({"vm": "db-01", "vcpus": 6, "max_vcpus": 4}),
+            "the vCPUs must satisfy",
+        ),
+        (
+            "vm_set_vcpus",
+            json!({"vm": "db-01", "cores_per_socket": 3}),
+            "do not suit a maximum of 4 vCPUs",
+        ),
+        (
+            "vm_set_vcpus",
+            json!({"vm": "web-01", "vcpus": 3}),
+            "cannot be added to 'web-01' while it is running (the server's licence",
         ),
         (
             "vm_vif_add",
@@ -1090,4 +1118,63 @@ groups = ["lifecycle", "provisioning", "organization", "config"]
         .ok("vm_start", json!({"vm": "tagged-copy", "dry_run": true}))
         .await;
     assert_eq!(r["objects"][0]["name"], "tagged-copy");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_vm_gains_vcpus_without_a_restart() {
+    const WEB: &str = "OpaqueRef:vm-web";
+    let mock = MockServer::start(true).await;
+    for host in ["OpaqueRef:host-0001", "OpaqueRef:host-0002"] {
+        mock.set_field(
+            "host",
+            host,
+            "license_params",
+            json!({"restrict_set_vcpus_number_live": "false"}),
+        );
+    }
+    let mut ops = field(&mock, "vm", WEB, "allowed_operations");
+    ops.as_array_mut()
+        .unwrap()
+        .push(json!("changing_VCPUs_live"));
+    mock.set_field("vm", WEB, "allowed_operations", ops);
+    let mut c = client(&mock, &everything(&mock, ""), "live-vcpus").await;
+    let vm = c.ok("get_vm", json!({"vm": "web-01"})).await;
+    assert_eq!(
+        vm["vcpus"],
+        json!({"at_startup": 2, "max": 4, "cores_per_socket": 2, "can_add_live": true})
+    );
+    for (args, text) in [
+        (json!({"vcpus": 1}), "cannot lose any while it is running"),
+        (json!({"vcpus": 5}), "at most 4 vCPUs while it is running"),
+        (json!({"max_vcpus": 8}), "change only while it is halted"),
+        (
+            json!({"cores_per_socket": 1}),
+            "change only while it is halted",
+        ),
+    ] {
+        let mut args = args;
+        args["vm"] = json!("web-01");
+        args["confirm"] = json!(true);
+        let msg = c.err("vm_set_vcpus", args).await;
+        assert!(msg.contains(text), "{msg}");
+    }
+    let before = mock.calls().len();
+    c.ok(
+        "vm_set_vcpus",
+        json!({"vm": "web-01", "vcpus": 4, "confirm": true}),
+    )
+    .await;
+    let calls = new_calls(&mock, before);
+    assert!(
+        calls.iter().any(|m| m == "Async.VM.set_VCPUs_number_live"),
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|m| m.contains("shutdown") || m.contains("start")),
+        "{calls:?}"
+    );
+    assert_eq!(field(&mock, "vm", WEB, "VCPUs_at_startup"), json!(4));
+    assert_eq!(field(&mock, "vm", WEB, "power_state"), json!("Running"));
 }
