@@ -79,6 +79,79 @@ fn enabled(h: &Harness<'_, XenAdminApp>, label: &str) -> bool {
 }
 
 #[test]
+fn the_cpu_properties_page_adds_vcpus_to_a_running_vm() {
+    let runtime = runtime();
+    let (server, mut h) = device_window(&runtime);
+    let d = dev_strings();
+
+    // Without the licence the page only says why.
+    select_vm(&mut h, WEB);
+    press(&mut h, org_strings().properties);
+    vm_page(&mut h, crate::org_ui::VmPage::Cpu);
+    assert!(shows(&h, d.cpu_license) && shows(&h, d.cpu_only_halted));
+    press(&mut h, org_strings().cancel);
+
+    for host in [H1, "OpaqueRef:host-0002"] {
+        let mut license = server.field("host", host, "license_params").unwrap();
+        license["restrict_set_vcpus_number_live"] = json!("false");
+        server.set_field("host", host, "license_params", license);
+    }
+    let mut ops = server.field("vm", WEB, "allowed_operations").unwrap();
+    ops.as_array_mut()
+        .unwrap()
+        .push(json!("changing_VCPUs_live"));
+    server.set_field("vm", WEB, "allowed_operations", ops);
+    step_until(&mut h, "vCPUs can be added", |h| {
+        first_conn(h).is_some_and(|c| {
+            c.model.get(&Ref::<xapi::Vm>::new(WEB)).is_some_and(|v| {
+                xen_core::vcpus::access(&c.model, v) == xen_core::vcpus::VcpuAccess::Live
+            })
+        })
+    });
+
+    // web-01 runs with 2 of 4: a third, without a restart.
+    press(&mut h, org_strings().properties);
+    vm_page(&mut h, crate::org_ui::VmPage::Cpu);
+    assert!(shows(&h, d.cpu_current) && shows(&h, d.cpu_live));
+    assert!(shows(&h, d.cpu_max_read_only));
+    let id = h
+        .ctx
+        .memory(|m| m.areas().top_layer_id(egui::Order::Middle));
+    let dialog = id
+        .and_then(|l| h.ctx.memory(|m| m.area_rect(l.id)))
+        .expect("the dialog");
+    assert!(dialog.height() < h.ctx.content_rect().height() - 40.0);
+    let page = |h: &mut Harness<'_, XenAdminApp>, f: &dyn Fn(&mut xen_core::vcpus::VcpuEdit)| {
+        let dlg = h.state_mut().org.vm_properties.as_mut().unwrap();
+        f(&mut dlg.cpu.as_mut().unwrap().edit);
+        settle(h);
+    };
+    page(&mut h, &|e| e.set_at_startup(3));
+    assert!(shows(
+        &h,
+        &format!("{}\n{}", d.page_cpu, fill(d.cpu_sub, &[("n", "3")]))
+    ));
+    press(&mut h, org_strings().ok);
+    ok(&mut h, &fill(d.op_vcpus, &[("vm", "web-01")]));
+    assert_eq!(server.field("vm", WEB, "VCPUs_at_startup"), Some(json!(3)));
+    assert_eq!(server.vm_power_state(WEB), "Running");
+
+    // build-runner is halted: the maximum and the topology too.
+    select_vm(&mut h, BUILD);
+    press(&mut h, org_strings().properties);
+    vm_page(&mut h, crate::org_ui::VmPage::Cpu);
+    assert!(shows(&h, d.cpu_initial) && !shows(&h, d.cpu_live));
+    page(&mut h, &|e| {
+        e.set_max(4);
+        e.set_cores(2);
+    });
+    assert!(shows(&h, d.cpu_host_warning), "the servers have 2 CPUs");
+    press(&mut h, org_strings().ok);
+    ok(&mut h, &fill(d.op_vcpus, &[("vm", "build-runner")]));
+    assert_eq!(server.field("vm", BUILD, "VCPUs_max"), Some(json!(4)));
+}
+
+#[test]
 fn gpu_and_usb_tabs_and_the_gpu_properties_page() {
     let runtime = runtime();
     let (server, mut h) = device_window(&runtime);

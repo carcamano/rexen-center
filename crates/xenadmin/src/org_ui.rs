@@ -1866,6 +1866,8 @@ impl OrgEditor {
 pub enum VmPage {
     General,
     CustomFields,
+    /// CPU (`CPUMemoryEditPage`).
+    Cpu,
     /// GPU (`GpuEditPage`, F14a).
     Gpu,
     /// USB (`USBEditPage`, F14a).
@@ -1883,6 +1885,8 @@ pub struct VmPropertiesDialog {
     original: (String, String),
     pub editor: OrgEditor,
     pub dialog: Option<OrgDialog>,
+    /// The CPU page, when the VM has it.
+    pub cpu: Option<crate::dev_ui::VmCpuPage>,
     /// The GPU page, when the VM has it (F14a).
     pub gpu: Option<crate::dev_ui::VmGpuPage>,
     /// The USB page, when the VM has it (F14a).
@@ -1914,6 +1918,7 @@ impl VmPropertiesDialog {
             original: (rec.name_label.clone(), rec.name_description.clone()),
             editor: OrgEditor::new(conn, OrgObject::Vm(vm.clone())),
             dialog: None,
+            cpu: crate::dev_ui::VmCpuPage::new(conn, rec),
             gpu: crate::dev_ui::VmGpuPage::new(conn, rec),
             usb: crate::dev_ui::VmUsbPage::new(conn, rec),
             vm,
@@ -1934,6 +1939,7 @@ impl VmPropertiesDialog {
             })));
         }
         out.extend(self.editor.requests(conn));
+        out.extend(self.cpu.as_ref().and_then(|c| c.request(conn, &self.vm)));
         out.extend(self.gpu.as_ref().and_then(|g| g.request(&self.vm)));
         out
     }
@@ -1969,6 +1975,9 @@ impl VmPropertiesDialog {
                             self.editor.custom_fields_subtext(),
                         ),
                     ];
+                    if let Some(c) = &self.cpu {
+                        pages.push((VmPage::Cpu, d.page_cpu, c.subtext()));
+                    }
                     if let Some(g) = &self.gpu {
                         pages.push((VmPage::Gpu, d.page_gpu, g.subtext(&conn)));
                     }
@@ -2016,6 +2025,11 @@ impl VmPropertiesDialog {
                             }
                             VmPage::CustomFields => {
                                 self.editor.custom_fields_page(ui, &conn, &mut self.dialog);
+                            }
+                            VmPage::Cpu => {
+                                if let Some(c) = self.cpu.as_mut() {
+                                    c.ui(ui, &conn);
+                                }
                             }
                             VmPage::Gpu => {
                                 if let Some(g) = self.gpu.as_mut() {

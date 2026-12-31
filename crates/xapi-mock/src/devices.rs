@@ -25,6 +25,9 @@
 //! * `VM.set_memory_dynamic_range` (within the static range, on a halted
 //!   or running VM; `MEMORY_CONSTRAINT_VIOLATION` /
 //!   `VM_BAD_POWER_STATE`);
+//! * `VM.set_VCPUs_number_live` on a running VM (not restricted by a
+//!   licence, and offered in `allowed_operations`), up to `VCPUs_max`: also
+//!   the number it starts with and its metrics' `VCPUs_number`;
 //! * `VM.call_plugin(vm, "guest-agent-operation", "request-rdp-on", {})`:
 //!   the guest agent turns Remote Desktop on (`data-ts` becomes 1).
 //!
@@ -57,7 +60,10 @@ pub(crate) fn handles(class: &str, call: &str) -> bool {
             )
             | (
                 "VM",
-                "get_possible_hosts" | "set_memory_dynamic_range" | "call_plugin"
+                "get_possible_hosts"
+                    | "set_memory_dynamic_range"
+                    | "set_VCPUs_number_live"
+                    | "call_plugin"
             )
     )
 }
@@ -216,6 +222,7 @@ impl Db {
                 Ok(json!(hosts))
             }
             ("VM", "set_memory_dynamic_range") => self.dynamic_range(&r, params),
+            ("VM", "set_VCPUs_number_live") => self.vcpus_live(&r, params),
             ("VM", "call_plugin") => {
                 let (plugin, function) = (str_param(params, 2), str_param(params, 3));
                 if plugin != "guest-agent-operation" || function != "request-rdp-on" {
@@ -240,6 +247,48 @@ impl Db {
             }
             _ => api_error("MESSAGE_METHOD_UNKNOWN", &[&format!("{class}.{call}")]),
         }
+    }
+
+    fn vcpus_live(&mut self, vm: &str, params: &[Value]) -> Reply {
+        let restricted = self.objects.iter().any(|((class, _), h)| {
+            class == "host"
+                && h.get("license_params")
+                    .and_then(|l| l.get("restrict_set_vcpus_number_live"))
+                    .and_then(Value::as_str)
+                    != Some("false")
+        });
+        if restricted {
+            return api_error("LICENCE_RESTRICTION", &["restrict_set_vcpus_number_live"]);
+        }
+        let rec = self.record("vm", vm).cloned().unwrap_or_default();
+        if rec.get("power_state").and_then(Value::as_str) != Some("Running") {
+            return api_error("VM_BAD_POWER_STATE", &[vm, "running", "halted"]);
+        }
+        if !refs(&rec, "allowed_operations").contains(&"changing_VCPUs_live".to_owned()) {
+            return api_error("VM_LACKS_FEATURE", &[vm]);
+        }
+        let n = crate::provisioning::int_param(params, 2).unwrap_or(0);
+        let max = crate::provisioning::int(&rec, "VCPUs_max");
+        if n < 1 || n > max {
+            return api_error(
+                "INVALID_VALUE",
+                &[
+                    "VCPU values must satisfy: 0 < VCPUs ≤ VCPUs_max",
+                    &n.to_string(),
+                ],
+            );
+        }
+        self.modify("vm", vm, |r| {
+            r.insert("VCPUs_at_startup".into(), json!(n));
+        });
+        let metrics = rec
+            .get("metrics")
+            .and_then(Value::as_str)
+            .unwrap_or(NULL_REF);
+        self.modify("vm_metrics", metrics, |r| {
+            r.insert("VCPUs_number".into(), json!(n));
+        });
+        Ok(json!(""))
     }
 
     fn halted(&self, vm: &str) -> bool {

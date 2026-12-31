@@ -3936,6 +3936,30 @@ vtpm_add_halt = "You need to shut down this VM before you can attach a new vTPM 
 vtpm_remove_not_allowed = "Removing this vTPM from the VM is currently not allowed."
 vtpm_remove_halt = "You need to shut down the VM before you can remove this vTPM."
 close = "Close"
+page_cpu = "CPU"
+cpu_sub = "{n} vCPU(s)"
+# The original's, without the priority, which is not here.
+cpu_rubric = "Specify the number of vCPUs and their topology."
+cpu_rubric_hotplug = "If the initial number of vCPUs is set lower than the maximum number, more vCPUs can be added to the virtual machine while it is running."
+cpu_count = "Number of vCPUs:"
+cpu_max = "Maximum number of vCPUs:"
+cpu_initial = "Initial number of vCPUs:"
+cpu_current = "Current number of vCPUs:"
+cpu_topology = "Topology:"
+# The original's, without the priority.
+cpu_max_read_only = "The maximum number of vCPUs and the topology can only be changed when the VM is shut down."
+# This console's own.
+cpu_live = "vCPUs are added at once, without a restart. They cannot be removed while the VM is running."
+# This console's own.
+cpu_live_at_max = "The VM already has its maximum number of vCPUs. Shut it down to raise the maximum."
+cpu_only_halted = "The vCPUs can only be changed when the VM is shut down."
+# This console's own.
+cpu_license = "The server's license does not allow vCPUs to be added to a running VM."
+# This console's own.
+cpu_windows = "vCPUs cannot be added to a Windows VM while it is running."
+# This console's own.
+cpu_not_offered = "The server does not offer to add vCPUs to this VM now: its guest tools do not report support for it, or another operation is running on the VM."
+cpu_host_warning = "There are no servers with enough physical CPUs to start the VM."
 mem_edit = "Edit..."
 mem_title = "Memory Settings"
 mem_rubric = "Set a fixed memory for this VM, or set a memory range and allow the VM's memory allocation to be adjusted automatically."
@@ -4035,6 +4059,8 @@ op_vusb_deleting = "Detaching USB device '{device}' from VM '{vm}'"
 op_vtpm_attach = "Attaching a new vTPM to VM '{vm}'"
 op_vtpm_remove = "Removing a vTPM from VM '{vm}'"
 op_memory = "Changing memory settings for {vm}..."
+# This console's own.
+op_vcpus = "Changing vCPU settings for {vm}..."
 # This console's own.
 op_enable_rdp = "Turning on Remote Desktop on '{vm}'"
 step_shutting_down = "Shutting down VM"

@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{
-    Button, Color32, Context, CornerRadius, DragValue, Grid, Rect, RichText, ScrollArea, Sense, Ui,
-    pos2, vec2,
+    Button, Color32, ComboBox, Context, CornerRadius, DragValue, Grid, Rect, RichText, ScrollArea,
+    Sense, Ui, pos2, vec2,
 };
 use xapi::{Host, Pgpu, Pusb, Ref, VgpuType, Vm, VmRecord, Vtpm, Vusb};
 use xen_core::consoles::{self, CommandLine, Platform, SshError};
@@ -28,12 +28,14 @@ use xen_core::memory::{MemoryChange, MemoryConfirm, MemoryEdit, MemoryField, Mem
 use xen_core::operations::PrecheckResult;
 use xen_core::properties::PropertiesTarget;
 use xen_core::settings::{ExternalTools, SshConsole};
+use xen_core::vcpus::{self, VcpuAccess, VcpuBlock, VcpuEdit};
 use xen_core::{ActionRequest, AppState, BackendHandle, Command, ConnectionId, ConnectionView};
 
 use crate::branding;
 use crate::controls::{ButtonRole, dialog_buttons};
 use crate::dev_strings::{self, dev_strings};
 use crate::i18n::fill;
+use crate::new_vm::{host_limits, topology_text};
 use crate::ops_ui::{Confirmation, OpsUi};
 use crate::pool_ui::window;
 
@@ -958,6 +960,117 @@ fn ellipsis(name: &str, max: usize) -> String {
         let mut s: String = name.chars().take(max.saturating_sub(1)).collect();
         s.push('…');
         s
+    }
+}
+
+// ---- the VM Properties' CPU page ---------------------------------------------------------------
+
+/// The CPU page (`CPUMemoryEditPage`, without the priority): everything
+/// while the VM is halted, more vCPUs while it runs.
+pub struct VmCpuPage {
+    pub edit: VcpuEdit,
+}
+
+impl VmCpuPage {
+    pub fn new(conn: &ConnectionView, vm: &VmRecord) -> Option<Self> {
+        Some(Self {
+            edit: VcpuEdit::new(&conn.model, vm)?,
+        })
+    }
+
+    pub fn subtext(&self) -> String {
+        fill(
+            dev_strings().cpu_sub,
+            &[("n", &self.edit.at_startup().to_string())],
+        )
+    }
+
+    /// What OK sends, if anything changed.
+    pub fn request(&self, conn: &ConnectionView, vm: &Ref<Vm>) -> Option<ActionRequest> {
+        let change = self.edit.change(vm, conn.model.get(vm)?)?;
+        Some(ActionRequest::Device(Box::new(DeviceRequest::SetVcpus(
+            change,
+        ))))
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, conn: &ConnectionView) {
+        let d = dev_strings();
+        let e = &mut self.edit;
+        let full = e.access == VcpuAccess::Full;
+        let live = e.access == VcpuAccess::Live;
+        ui.label(d.cpu_rubric);
+        if e.hotplug {
+            ui.label(d.cpu_rubric_hotplug);
+        }
+        ui.add_space(6.0);
+        let number = |ui: &mut Ui, label: &str, value: i64, range: (i64, i64), on: bool| {
+            let l = ui.label(label);
+            let mut v = value;
+            let r = ui
+                .add_enabled(
+                    on,
+                    DragValue::new(&mut v).range(range.0..=range.1).speed(0.1),
+                )
+                .labelled_by(l.id);
+            ui.end_row();
+            (r.changed() && v != value).then_some(v)
+        };
+        Grid::new("vm-props-cpu")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                if e.hotplug {
+                    if let Some(n) = number(ui, d.cpu_max, e.max(), e.max_range(), full) {
+                        e.set_max(n);
+                    }
+                    let label = if full { d.cpu_initial } else { d.cpu_current };
+                    let range = e.startup_range();
+                    let on = full || (live && range.0 < range.1);
+                    if let Some(n) = number(ui, label, e.at_startup(), range, on) {
+                        e.set_at_startup(n);
+                    }
+                } else if let Some(n) = number(ui, d.cpu_count, e.at_startup(), e.max_range(), full)
+                {
+                    e.set_both(n);
+                }
+                ui.label(d.cpu_topology);
+                ui.add_enabled_ui(full, |ui| {
+                    let mut cores = e.cores();
+                    ComboBox::from_id_salt("vm-props-topology")
+                        .selected_text(topology_text(e.max(), cores))
+                        .show_ui(ui, |ui| {
+                            for c in vcpus::topologies(e.max()) {
+                                ui.selectable_value(&mut cores, c, topology_text(e.max(), c));
+                            }
+                        });
+                    e.set_cores(cores);
+                });
+                ui.end_row();
+            });
+        ui.add_space(6.0);
+        match e.access {
+            VcpuAccess::Full => {
+                let cpus = host_limits(&conn.model).0;
+                if cpus > 0 && e.max() > cpus {
+                    ui.colored_label(ui.visuals().warn_fg_color, d.cpu_host_warning);
+                }
+            }
+            VcpuAccess::Live => {
+                let (lo, hi) = e.startup_range();
+                if lo < hi {
+                    ui.label(d.cpu_live);
+                    ui.label(d.cpu_max_read_only);
+                } else {
+                    ui.label(d.cpu_live_at_max);
+                }
+            }
+            VcpuAccess::Blocked(b) => {
+                ui.label(dev_strings::vcpu_block_text(b));
+                if b != VcpuBlock::State {
+                    ui.label(d.cpu_only_halted);
+                }
+            }
+        }
     }
 }
 

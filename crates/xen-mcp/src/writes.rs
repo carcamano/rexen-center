@@ -95,6 +95,7 @@ pub const SPECS: &[ToolSpec] = &[
     new("vm_pause", Group::Lifecycle),
     new("vm_unpause", Group::Lifecycle),
     new("vm_set_memory", Group::Config),
+    new("vm_set_vcpus", Group::Config),
     new("vm_set_name_description", Group::Config),
     new("vm_cd_insert", Group::Config),
     new("vm_cd_eject", Group::Config),

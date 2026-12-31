@@ -17,6 +17,7 @@ use xen_core::ConnectionModel;
 use xen_core::alerts::{Alert, AlertObject, AlertPriority};
 use xen_core::objects::{self, VmKind};
 use xen_core::provisioning;
+use xen_core::vcpus;
 
 use crate::audit::unix_rfc3339;
 
@@ -249,7 +250,13 @@ pub fn vm_detail(model: &ConnectionModel, vm: &VmRecord) -> Value {
     out["description"] = json!(vm.name_description);
     out["home_server"] = objects::vm_home(model, vm).map_or(Value::Null, |h| host_ref(model, h));
     out["affinity"] = host_ref(model, &vm.affinity);
-    out["vcpus"] = json!({"at_startup": vm.vcpus_at_startup, "max": vm.vcpus_max});
+    out["vcpus"] = json!({
+        "at_startup": vm.vcpus_at_startup,
+        "max": vm.vcpus_max,
+        "cores_per_socket": vcpus::cores_per_socket(vm),
+        "can_add_live": vcpus::access(model, vm) == vcpus::VcpuAccess::Live
+            && vm.vcpus_at_startup < vm.vcpus_max,
+    });
     out["memory"] = json!({
         "static_min": vm.memory_static_min,
         "static_max": vm.memory_static_max,

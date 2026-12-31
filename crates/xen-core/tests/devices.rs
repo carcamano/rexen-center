@@ -19,6 +19,7 @@ use xen_core::devices::{
 };
 use xen_core::memory::{MemoryConfirm, MemoryEdit, MemoryField, MemoryMode};
 use xen_core::operations::{OperationFailure, PrecheckResult};
+use xen_core::vcpus::{VcpuAccess, VcpuBlock, VcpuChange, VcpuEdit};
 use xen_core::{
     ActionRequest, AppState, BackendOptions, Command, ConnectionId, Notification, Operation,
     OperationStatus, Precheck,
@@ -871,6 +872,139 @@ async fn memory_settings_live_halted_and_with_a_reboot() {
         &run(&h, conn, DeviceRequest::SetMemory(bad)).await,
         "MEMORY_CONSTRAINT_VIOLATION",
     );
+}
+
+/// Lets running VMs gain vCPUs: every server's licence allows it, and the
+/// server offers it for web-01.
+fn allow_vcpu_hotplug(server: &MockServer) {
+    for host in [H1, H2] {
+        let mut license = server.field("host", host, "license_params").unwrap();
+        license["restrict_set_vcpus_number_live"] = json!("false");
+        server.set_field("host", host, "license_params", license);
+    }
+    let mut ops = server.field("vm", WEB, "allowed_operations").unwrap();
+    ops.as_array_mut()
+        .unwrap()
+        .push(json!("changing_VCPUs_live"));
+    server.set_field("vm", WEB, "allowed_operations", ops);
+}
+
+#[tokio::test]
+async fn vcpus_live_and_halted() {
+    let server = device_pool().await;
+    let h = harness();
+    let conn = connect(&h, &server).await;
+    let web = r::<xapi::Vm>(WEB);
+    let edit = |s: &AppState, vm: &Ref<xapi::Vm>| {
+        let m = &s.connection(conn).unwrap().model;
+        VcpuEdit::new(m, m.get(vm).unwrap()).unwrap()
+    };
+
+    // The fixture's licence restricts it, as an unknown key does.
+    let state = h.backend.state();
+    assert_eq!(
+        edit(&state, &web).access,
+        VcpuAccess::Blocked(VcpuBlock::License)
+    );
+    allow_vcpu_hotplug(&server);
+    let state = synced(&h, conn, |m| {
+        m.get(&r::<xapi::Vm>(WEB)).is_some_and(|v| {
+            v.allowed_operations
+                .contains(&xapi::VmOperations::ChangingVcpusLive)
+        }) && !devices::forbidden(m, devices::DeviceRestriction::VcpuHotplug)
+    })
+    .await;
+
+    // web-01 runs with 2 of 4: one more, live, and nothing else is called.
+    let m = state.connection(conn).unwrap().model.clone();
+    let rec = m.get(&web).unwrap();
+    let mut e = edit(&state, &web);
+    assert_eq!(e.access, VcpuAccess::Live);
+    assert_eq!(e.startup_range(), (2, 4));
+    assert_eq!(e.change(&web, rec), None, "nothing changed yet");
+    e.set_at_startup(3);
+    let change = e.change(&web, rec).unwrap();
+    assert_eq!(
+        change.methods,
+        vec!["vm.set_vcpus_number_live", "task.destroy"]
+    );
+    let from = server.calls().len();
+    ok(&run(&h, conn, DeviceRequest::SetVcpus(change)).await);
+    assert_eq!(
+        calls_since(&server, from, &["VM."]),
+        vec!["Async.VM.set_VCPUs_number_live"]
+    );
+    assert_eq!(server.vm_power_state(WEB), "Running");
+    assert_eq!(server.field("vm", WEB, "VCPUs_at_startup"), Some(json!(3)));
+    assert_eq!(
+        server.field("vm_metrics", "OpaqueRef:vm-metrics-web", "VCPUs_number"),
+        Some(json!(3))
+    );
+
+    // Fewer, or another maximum, while it runs: refused before any call.
+    let state = synced(&h, conn, |m| {
+        m.get(&r::<xapi::Vm>(WEB))
+            .is_some_and(|v| v.vcpus_at_startup == 3)
+    })
+    .await;
+    let m = state.connection(conn).unwrap().model.clone();
+    let rec = m.get(&web).unwrap();
+    let from = server.calls().len();
+    for (max, n) in [(4, 1), (8, 8)] {
+        let bad = VcpuChange::new(&web, rec, max, n, 2).unwrap();
+        fails(
+            &run(&h, conn, DeviceRequest::SetVcpus(bad)).await,
+            "VM_BAD_POWER_STATE",
+        );
+    }
+    assert_eq!(calls_since(&server, from, &["VM."]), Vec::<String>::new());
+
+    // build-runner is halted with 2: raised, the maximum goes first; with
+    // the topology.
+    let build = r::<xapi::Vm>(BUILD);
+    let mut e = edit(&state, &build);
+    assert_eq!(e.access, VcpuAccess::Full);
+    e.set_max(8);
+    e.set_at_startup(6);
+    e.set_cores(4);
+    let change = e.change(&build, m.get(&build).unwrap()).unwrap();
+    let from = server.calls().len();
+    ok(&run(&h, conn, DeviceRequest::SetVcpus(change)).await);
+    assert_eq!(
+        calls_since(&server, from, &["VM.set"]),
+        vec![
+            "VM.set_VCPUs_max",
+            "VM.set_VCPUs_at_startup",
+            "VM.set_platform"
+        ]
+    );
+    assert_eq!(server.field("vm", BUILD, "VCPUs_max"), Some(json!(8)));
+    assert_eq!(
+        server.field("vm", BUILD, "VCPUs_at_startup"),
+        Some(json!(6))
+    );
+    assert_eq!(
+        server.field("vm", BUILD, "platform").unwrap()["cores-per-socket"],
+        json!("4")
+    );
+
+    // Lowered: the number it starts with goes first.
+    let state = synced(&h, conn, |m| {
+        m.get(&r::<xapi::Vm>(BUILD))
+            .is_some_and(|v| v.vcpus_max == 8 && xen_core::vcpus::cores_per_socket(v) == 4)
+    })
+    .await;
+    let m = state.connection(conn).unwrap().model.clone();
+    let mut e = edit(&state, &build);
+    e.set_max(4);
+    let change = e.change(&build, m.get(&build).unwrap()).unwrap();
+    let from = server.calls().len();
+    ok(&run(&h, conn, DeviceRequest::SetVcpus(change)).await);
+    assert_eq!(
+        calls_since(&server, from, &["VM.set"]),
+        vec!["VM.set_VCPUs_at_startup", "VM.set_VCPUs_max"]
+    );
+    assert_eq!(server.field("vm", BUILD, "VCPUs_max"), Some(json!(4)));
 }
 
 #[tokio::test]

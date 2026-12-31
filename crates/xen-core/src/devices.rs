@@ -75,6 +75,8 @@ pub enum DeviceRestriction {
     Vtpm,
     /// `restrict_dmc`: Dynamic Memory Control.
     Dmc,
+    /// `restrict_set_vcpus_number_live`: more vCPUs for a running VM.
+    VcpuHotplug,
 }
 
 impl DeviceRestriction {
@@ -86,6 +88,7 @@ impl DeviceRestriction {
             Self::Usb => "restrict_usb_passthrough",
             Self::Vtpm => "restrict_vtpm",
             Self::Dmc => "restrict_dmc",
+            Self::VcpuHotplug => "restrict_set_vcpus_number_live",
         }
     }
 }
@@ -1081,6 +1084,8 @@ pub enum DeviceRequest {
     RemoveVtpm { vm: Ref<Vm>, vtpm: Ref<Vtpm> },
     /// `ChangeMemorySettingsAction` (see [`crate::memory`]).
     SetMemory(crate::memory::MemoryChange),
+    /// `ChangeVCPUSettingsAction` (see [`crate::vcpus`]).
+    SetVcpus(crate::vcpus::VcpuChange),
     /// "Turn on Remote Desktop": the guest agent's `request-rdp-on`.
     EnableRdp { vm: Ref<Vm> },
 }
@@ -1096,6 +1101,7 @@ impl DeviceRequest {
             | Self::RemoveVtpm { vm, .. }
             | Self::EnableRdp { vm } => Some(vm),
             Self::SetMemory(c) => Some(&c.vm),
+            Self::SetVcpus(c) => Some(&c.vm),
             _ => None,
         }
     }
@@ -1142,6 +1148,7 @@ impl DeviceRequest {
             Self::AddVtpm { .. } => vec!["vtpm.create"],
             Self::RemoveVtpm { .. } => vec!["vtpm.destroy"],
             Self::SetMemory(c) => c.methods.clone(),
+            Self::SetVcpus(c) => c.methods.clone(),
             Self::EnableRdp { .. } => vec!["vm.call_plugin"],
         }
     }

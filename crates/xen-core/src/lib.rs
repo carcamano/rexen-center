@@ -134,6 +134,7 @@ pub mod storage_run;
 pub mod store;
 pub mod vapp;
 pub mod vapp_run;
+pub mod vcpus;
 pub mod vmss;
 pub mod vmss_run;
 pub mod vmware_run;

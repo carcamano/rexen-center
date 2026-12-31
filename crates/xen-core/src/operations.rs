@@ -214,6 +214,8 @@ pub enum DeviceKind {
     RemoveVtpm { vm: String },
     /// "Changing memory settings for {vm}...".
     Memory { vm: String },
+    /// "Changing vCPU settings for {vm}...".
+    Vcpus { vm: String },
     /// Turning on Remote Desktop in the guest.
     EnableRdp { vm: String },
 }
@@ -1135,6 +1137,7 @@ fn device_kind(model: &ConnectionModel, request: &crate::devices::DeviceRequest)
         D::AddVtpm { vm } => DeviceKind::AddVtpm { vm: vm_name(vm) },
         D::RemoveVtpm { vm, .. } => DeviceKind::RemoveVtpm { vm: vm_name(vm) },
         D::SetMemory(c) => DeviceKind::Memory { vm: vm_name(&c.vm) },
+        D::SetVcpus(c) => DeviceKind::Vcpus { vm: vm_name(&c.vm) },
         D::EnableRdp { vm } => DeviceKind::EnableRdp { vm: vm_name(vm) },
     }
 }

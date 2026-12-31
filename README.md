@@ -528,6 +528,11 @@ questions and messages. Open an area to see what works:
   question before a static maximum change reboots a running VM; the change
   runs live (`VM.set_memory_dynamic_range`) or with a clean shutdown and a
   start around `VM.set_memory_limits`;
+- **vCPUs**: the VM Properties' CPU page. A running VM gains vCPUs at once,
+  up to its maximum (`VM.set_VCPUs_number_live`), when the license allows
+  it, the guest supports it and is not Windows; it cannot lose any until
+  it is shut down. A halted VM also changes its maximum and its topology.
+  The original's vCPU priority is not here;
 
 </details>
 
@@ -1404,7 +1409,7 @@ The write tools, by group (a tool is listed only when its group is on):
 |---|---|
 | `lifecycle` | `vm_start`, `vm_shutdown` (`force` for a forced shutdown), `vm_reboot` (`force`), `vm_suspend`, `vm_resume`, `vm_pause`, `vm_unpause` |
 | `snapshots` | `vm_snapshot` (`name`, `description`, `memory`), `vm_snapshot_revert`, `vm_snapshot_delete` |
-| `config` | `vm_set_memory` (a fixed amount or a range; a change that restarts the VM needs `allow_reboot: true`), `vm_set_name_description`, `vm_cd_insert`, `vm_cd_eject`, `vm_vif_add`, `vm_vif_remove` |
+| `config` | `vm_set_memory` (a fixed amount or a range; a change that restarts the VM needs `allow_reboot: true`), `vm_set_vcpus` (a running VM only gains vCPUs, without a restart, up to its maximum; `max_vcpus` and `cores_per_socket` need a halted VM), `vm_set_name_description`, `vm_cd_insert`, `vm_cd_eject`, `vm_vif_add`, `vm_vif_remove` |
 | `disks` | `vm_disk_add`, `vm_disk_attach`, `vm_disk_detach`, `vm_disk_resize` (grow only), `vm_disk_move`, `vm_disk_delete` (destructive; the VM must be halted, which is stricter than the window) |
 | `migration` | `vm_migrate` (a running VM to another server of its pool), `vm_move_storage` (every disk of a halted VM to another SR) |
 | `provisioning` | `vm_create_from_template`, `vm_clone` (a fast clone, or with `sr` a full copy), `vm_convert_to_template`, `vm_delete` (destructive; `delete_disks`, `delete_snapshots`) |
@@ -1441,8 +1446,7 @@ checks, rollbacks and history entry), and the tool waits for its end.
 - **Organization and alerts** work on any VM, host, SR, network or the
   pool, on servers that have an `allow` or `allow_tags` entry.
 - Nothing that changes a host, pool, SR, network, HA, AD, vApp, schedule
-  or DR setting is a tool. Changing vCPUs is not one either: the window has
-  no such operation to reuse.
+  or DR setting is a tool.
 
 #### Plans
 
@@ -1526,7 +1530,7 @@ Over HTTP there is no OAuth, and one token serves every client. The
 2026-07-28 revision of the protocol, whose HTTP transport has no sessions,
 is not spoken: the client must speak 2025-11-25 or an older one. Operations on
 hosts, pools, storage repositories, networks, HA, AD, vApps, scheduled
-snapshots and disaster recovery, a VM's vCPUs, GPUs, USB devices and
+snapshots and disaster recovery, a VM's GPUs, USB devices and
 vTPMs, migration to another pool, and performance alert settings are not
 tools. A plan's steps are checked against the present state, so a plan
 cannot use an object an earlier step makes (start a VM the plan

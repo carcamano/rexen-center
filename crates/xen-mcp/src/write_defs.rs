@@ -55,6 +55,17 @@ fn parts(name: &str) -> (&'static str, String, Value, &'static [&'static str]) {
             }),
             &["vm"],
         ),
+        "vm_set_vcpus" => (
+            "Set VM vCPUs",
+            only("Change a VM's number of vCPUs. A running VM can only gain vCPUs, at once and without a restart, up to its maximum (get_vm says whether it can: vcpus.can_add_live); fewer vCPUs, the maximum and the topology need a halted VM."),
+            json!({
+                "vm": vm,
+                "vcpus": {"type": "integer", "minimum": 1, "description": "The number of vCPUs: in use for a running VM, at the next start for a halted one."},
+                "max_vcpus": {"type": "integer", "minimum": 1, "description": "The most vCPUs the VM can be given while it runs; halted VMs only (default: unchanged, or 'vcpus' if that is larger or the VM cannot add vCPUs while running)."},
+                "cores_per_socket": {"type": "integer", "minimum": 1, "description": "The topology; halted VMs only. It divides the maximum, with at most 16 sockets (default: unchanged if it still fits, else one socket)."}
+            }),
+            &["vm"],
+        ),
         "vm_set_name_description" => (
             "Rename VM",
             only("Change a VM's name, its description or both."),

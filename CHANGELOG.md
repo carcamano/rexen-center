@@ -5,6 +5,13 @@ All notable changes to ReXen Center. Versions follow the workspace version in
 
 ## Unreleased
 
+- **Change a VM's vCPUs, also while it runs**: the VM Properties have a
+  **CPU** page, and the MCP server a `vm_set_vcpus` tool (group `config`).
+  A running VM gains vCPUs without a restart, up to its maximum, when the
+  server offers it for that guest; a halted VM also changes its maximum
+  and its topology. `get_vm` tells the topology and whether vCPUs can be
+  added now (`can_add_live`).
+
 ## 0.6.0 — 2026-12-23
 
 More MCP write tools with plans a person approves, and MCP over HTTP; health
