@@ -18,6 +18,8 @@ use xen_core::{BackendHandle, Command, ConnectionId, ConnectionView, VmAction};
 use xen_vnc::{Cursor, GuestLayout, Input, KeyCode};
 
 use crate::console_keys::{self, Keyboard, LocalKey, Shortcut};
+use crate::console_paste::{self, Plan, Target, Typing};
+use crate::controls::{ButtonRole, dialog_buttons};
 use crate::i18n::fill;
 use crate::tab_strings::tab_strings;
 use crate::window_frame::WindowFrame;
@@ -95,12 +97,51 @@ pub struct ConsoleView {
     drawn: bool,
     /// The session the keys were sent in.
     session: u64,
-    /// Something to tell the user over the console, and since when.
-    note: Option<(std::time::Instant, &'static str)>,
+    /// Something to tell the user over the console, and since when it
+    /// shows.
+    note: Option<(Option<std::time::Instant>, &'static str)>,
+    /// Paste as Keystrokes, from the click until the last key.
+    paste: Option<Paste>,
+    /// The guest's layout answered in its question, offered again.
+    paste_layout: Option<GuestLayout>,
+    /// Take the keyboard once the click that asked for it is handled: a
+    /// click outside the console takes it away.
+    take_focus: bool,
 }
+
+/// Where a Paste as Keystrokes stands.
+enum Paste {
+    /// The system was asked for the clipboard then.
+    Asked(std::time::Instant),
+    /// The user is asked first. `ask_layout`: the guest's layout is not
+    /// known, and there is no plan until it is chosen.
+    Question {
+        text: String,
+        ask_layout: bool,
+        plan: Option<Plan>,
+    },
+    Typing(Typing),
+}
+
+/// How long the clipboard has to answer: nothing comes when it is empty.
+const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// From how many characters on the progress shows.
+const SHOW_PROGRESS: usize = 40;
+
+/// How many characters that cannot be typed the question lists.
+const LISTED: usize = 20;
 
 /// How long a [`ConsoleView`]'s note shows.
 const NOTE_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The Paste as Keystrokes button; whether it was clicked.
+fn paste_button(ui: &mut Ui, enabled: bool) -> bool {
+    let t = tab_strings();
+    ui.add_enabled(enabled, Button::new(t.con_paste_keys))
+        .on_hover_text(t.con_paste_hint)
+        .clicked()
+}
 
 /// The name of a guest's keyboard layout.
 pub fn layout_name(layout: Option<GuestLayout>) -> &'static str {
@@ -186,7 +227,224 @@ impl ConsoleView {
             drawn: false,
             session: 0,
             note: None,
+            paste: None,
+            paste_layout: None,
+            take_focus: false,
         }
+    }
+
+    fn tell(&mut self, note: &'static str) {
+        self.note = Some((None, note));
+    }
+
+    fn typing(&self) -> bool {
+        matches!(self.paste, Some(Paste::Typing(_)))
+    }
+
+    /// Gives up a paste that is under way: the console went away, or is
+    /// not looked at.
+    fn abandon_paste(&mut self) {
+        if self.typing() {
+            self.tell(tab_strings().con_paste_stopped);
+        }
+        self.paste = None;
+    }
+
+    /// Whether Paste as Keystrokes can start.
+    fn can_paste(&self) -> bool {
+        self.paste.is_none() && matches!(self.handle.status(), ConsoleStatus::Connected { .. })
+    }
+
+    /// Starts Paste as Keystrokes: asks the system for the clipboard, which
+    /// answers to the window drawn now.
+    fn ask_clipboard(&mut self, ctx: &Context) {
+        self.paste = Some(Paste::Asked(std::time::Instant::now()));
+        self.note = None;
+        self.take_focus = true;
+        ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+    }
+
+    /// The clipboard's text arrived: types it, or asks first.
+    fn paste_text(&mut self, text: &str) {
+        let text = console_paste::normalize(text);
+        let scancodes = self.handle.screen().lock().scancodes;
+        let target = if scancodes {
+            // Same as Mine: this computer's layout, if it says which.
+            let layout = self.layout.or_else(console_paste::local_layout);
+            layout.map(Target::Layout)
+        } else {
+            Some(Target::Keysyms)
+        };
+        let ask_layout = target.is_none();
+        let target = target.or(self.paste_layout.map(Target::Layout));
+        match target.map(|target| Plan::new(&text, target)) {
+            Some(plan) if !ask_layout && !plan.needs_question() => self.type_plan(plan),
+            plan => {
+                self.paste = Some(Paste::Question {
+                    text,
+                    ask_layout,
+                    plan,
+                });
+            }
+        }
+    }
+
+    fn type_plan(&mut self, plan: Plan) {
+        // Nothing held here goes with the keys typed.
+        self.release_input();
+        let typing = Typing::new(plan, std::time::Instant::now());
+        self.paste = Some(Paste::Typing(typing));
+    }
+
+    /// Takes a paste one frame further.
+    fn paste_frame(&mut self, ui: &mut Ui) {
+        let connected = matches!(self.handle.status(), ConsoleStatus::Connected { .. });
+        if self.paste.is_some() && !connected {
+            self.abandon_paste();
+        }
+        let now = std::time::Instant::now();
+        match &mut self.paste {
+            None => {}
+            Some(Paste::Asked(since)) => {
+                let waited = since.elapsed();
+                // Taken out, so that nothing else pastes it as well.
+                let mut answer = None;
+                ui.input_mut(|i| {
+                    i.events.retain(|e| match e {
+                        Event::Paste(text) => {
+                            answer = Some(text.clone());
+                            false
+                        }
+                        Event::PasteImage(_) => {
+                            answer = Some(String::new());
+                            false
+                        }
+                        _ => true,
+                    });
+                });
+                match answer {
+                    Some(text) if !text.is_empty() => {
+                        self.paste_text(&text);
+                        ui.ctx().request_repaint();
+                    }
+                    None if waited < CLIPBOARD_WAIT => {
+                        ui.ctx().request_repaint_after(CLIPBOARD_WAIT - waited);
+                    }
+                    _ => {
+                        self.paste = None;
+                        self.tell(tab_strings().con_paste_empty);
+                    }
+                }
+            }
+            Some(Paste::Question { .. }) => self.paste_question(ui.ctx()),
+            Some(Paste::Typing(typing)) => {
+                for input in typing.due(now) {
+                    self.handle.send(input);
+                }
+                if typing.is_done() {
+                    self.paste = None;
+                } else {
+                    ui.ctx().request_repaint_after(typing.wait(now));
+                    // A covered window is not drawn, and would stop typing.
+                    let draw = ViewportCommand::RequestPaintWhileHidden;
+                    ui.ctx().send_viewport_cmd_to(ViewportId::ROOT, draw);
+                }
+            }
+        }
+    }
+
+    /// The question before typing: the guest's layout when it is not
+    /// known, the line ends, and what cannot be typed.
+    fn paste_question(&mut self, ctx: &Context) {
+        let t = tab_strings();
+        let Some(Paste::Question {
+            text,
+            ask_layout,
+            plan,
+        }) = &mut self.paste
+        else {
+            return;
+        };
+        // The keys are the question's, not the guest's.
+        ctx.memory_mut(|m| m.surrender_focus(self.id));
+        let (mut ok, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        crate::window_frame::dialog_window(t.con_paste_keys)
+            .id(self.id.with("paste-question"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                if *ask_layout {
+                    ui.label(t.con_paste_which);
+                    for layout in GuestLayout::ALL.iter().copied() {
+                        let chosen = self.paste_layout == Some(layout);
+                        let name = layout_name(Some(layout));
+                        if ui.radio(chosen, name).clicked() {
+                            self.paste_layout = Some(layout);
+                            *plan = Some(Plan::new(text, Target::Layout(layout)));
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+                if let Some(plan) = plan {
+                    match plan.line_ends {
+                        0 => {}
+                        1 => {
+                            ui.label(t.con_paste_one_line_end);
+                        }
+                        n => {
+                            let n = n.to_string();
+                            ui.label(fill(t.con_paste_line_ends, &[("count", &n)]));
+                        }
+                    }
+                    if !plan.missing.is_empty() {
+                        ui.colored_label(ui.visuals().warn_fg_color, t.con_paste_missing);
+                        let listed = plan.missing.iter().take(LISTED);
+                        let mut list: Vec<String> =
+                            listed.map(|c| console_paste::describe(*c)).collect();
+                        if let Some(more @ 1..) = plan.missing.len().checked_sub(LISTED) {
+                            list.push(fill(t.con_paste_more, &[("count", &more.to_string())]));
+                        }
+                        ui.label(list.join(", "));
+                    }
+                    ui.label(fill(
+                        t.con_paste_size,
+                        &[
+                            ("count", &plan.len().to_string()),
+                            (
+                                "seconds",
+                                &plan.duration.as_secs_f32().ceil().max(1.0).to_string(),
+                            ),
+                        ],
+                    ));
+                }
+                let some = plan.as_ref().is_some_and(|p| p.len() > 0);
+                let text = match plan {
+                    Some(plan) if !plan.missing.is_empty() => t.con_paste_type_without,
+                    _ => t.con_paste_type,
+                };
+                // A row of its own for each text: the buttons' places come
+                // from the widths of the frame before, and a longer text in
+                // them would leave the window wider for good.
+                ui.push_id(text, |ui| {
+                    dialog_buttons(ui, |row| {
+                        ok = row
+                            .add_enabled(ButtonRole::Primary, some, Button::new(text))
+                            .clicked();
+                        cancel |= row.button(ButtonRole::Cancel, t.con_paste_cancel).clicked();
+                    });
+                });
+            });
+        if ok && let Some(plan) = plan.take() {
+            self.type_plan(plan);
+        } else if cancel {
+            self.paste = None;
+        } else {
+            return;
+        }
+        self.take_focus = true;
+        ctx.request_repaint();
     }
 
     /// Lets go of every key and mouse button in the guest.
@@ -212,10 +470,31 @@ impl ConsoleView {
 
     /// The line over the console, while there is something to tell.
     fn status_row(&mut self, ui: &mut Ui) {
-        if let Some((since, note)) = self.note {
+        if let Some(Paste::Typing(typing)) = &self.paste
+            && typing.total() >= SHOW_PROGRESS
+        {
+            let t = tab_strings();
+            let mut stop = false;
+            ui.horizontal(|ui| {
+                ui.label(fill(
+                    t.con_paste_progress,
+                    &[
+                        ("typed", &typing.typed().to_string()),
+                        ("total", &typing.total().to_string()),
+                    ],
+                ));
+                stop = ui.button(t.con_paste_stop).clicked();
+            });
+            if stop {
+                self.paste = None;
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some((since, note)) = &mut self.note {
+            let since = since.get_or_insert_with(std::time::Instant::now);
             match NOTE_FOR.checked_sub(since.elapsed()) {
                 Some(left) => {
-                    ui.label(note);
+                    ui.label(*note);
                     ui.ctx().request_repaint_after(left);
                 }
                 None => self.note = None,
@@ -350,7 +629,9 @@ impl ConsoleView {
             // in between.
             self.session = session;
             self.release_input();
+            self.abandon_paste();
         }
+        self.paste_frame(ui);
         self.status_row(ui);
         let available = ui.available_rect_before_wrap();
         // The session asks for updates at its fastest only while drawn.
@@ -387,7 +668,7 @@ impl ConsoleView {
             self.draw_statistics(&painter, rect.intersect(available));
         }
         let pressed_on = response.is_pointer_button_down_on();
-        if pressed_on || response.clicked() {
+        if pressed_on || response.clicked() || std::mem::take(&mut self.take_focus) {
             response.request_focus();
         }
         let focused = response.has_focus();
@@ -520,8 +801,45 @@ impl ConsoleView {
                 });
             });
         }
+        if self.typing() {
+            // Keys pressed meanwhile would end up between those typed.
+            let escape = |e: &Event| {
+                matches!(
+                    e,
+                    Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            };
+            if events.iter().any(escape) {
+                self.paste = None;
+                ui.ctx().request_repaint();
+            }
+            return requests;
+        }
         let mut events = events.into_iter().peekable();
         while let Some(event) = events.next() {
+            match &event {
+                Event::Key {
+                    key: egui::Key::V,
+                    pressed: true,
+                    ..
+                } => self.keyboard.v_pressed(false),
+                Event::Paste(_) | Event::PasteImage(_) => self.keyboard.v_pressed(true),
+                Event::Key {
+                    key: egui::Key::V,
+                    physical_key,
+                    ..
+                } => {
+                    let code = console_keys::key_code(egui::Key::V, *physical_key);
+                    for input in self.keyboard.v_released(code.unwrap_or(KeyCode::KeyV)) {
+                        self.handle.send(input);
+                    }
+                }
+                _ => {}
+            }
             if let Some(layout) = layout {
                 // egui gives a key and the text it types as two events, one
                 // right after the other.
@@ -560,8 +878,7 @@ impl ConsoleView {
                         self.handle.send(input);
                     }
                     if result.cannot_type {
-                        let note = tab_strings().con_cannot_type;
-                        self.note = Some((std::time::Instant::now(), note));
+                        self.tell(tab_strings().con_cannot_type);
                     }
                     self.shortcut(ui, result.shortcut, &mut requests);
                     continue;
@@ -610,6 +927,8 @@ impl ConsoleView {
                     self.handle.send(Input::CutText(text));
                     self.tap(KeyCode::KeyV);
                 }
+                // An image has no way to the guest; the key has.
+                Event::PasteImage(_) => self.tap(KeyCode::KeyV),
                 _ => {}
             }
         }
@@ -740,7 +1059,10 @@ fn open_in_menu(
         }
         if let Some(why) = ssh.unavailable {
             // In the menu itself: a disabled item's tooltip is easy to miss.
-            ui.label(RichText::new(crate::dev_strings::ssh_unavailable_text(why)).weak());
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().button_padding.x);
+                ui.label(RichText::new(crate::dev_strings::ssh_unavailable_text(why)).weak());
+            });
         }
         if let Some(user) = user {
             ui.separator();
@@ -782,11 +1104,12 @@ impl Consoles {
 
     /// Lets go of the keys held in consoles that are open but were not
     /// drawn in the last frame (another tab is shown): their releases
-    /// would not be seen.
+    /// would not be seen. A paste stops there too.
     pub fn release_hidden(&mut self) {
         for view in self.views.values_mut() {
             if !std::mem::take(&mut view.drawn) {
                 view.release_input();
+                view.abandon_paste();
             }
         }
     }
@@ -843,6 +1166,28 @@ impl Consoles {
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Fullscreen(on));
     }
 
+    /// The Console tab's buttons for the keyboard: Paste as Keystrokes and
+    /// the guest's layout, beside those of the external consoles.
+    pub fn keyboard_buttons(
+        &mut self,
+        ui: &mut Ui,
+        backend: &BackendHandle,
+        key: &ConsoleKey,
+    ) -> Option<TabAction> {
+        let undocked = self.is_undocked(key);
+        let view = self.open(backend, key);
+        // Not from here while the console is in another window: the
+        // clipboard answers to the one that asks.
+        if paste_button(ui, view.can_paste() && !undocked) {
+            view.ask_clipboard(ui.ctx());
+        }
+        let ConsoleTarget::Vm(_) = &key.1 else {
+            return None;
+        };
+        let keysyms = view.handle.status() == ConsoleStatus::Connected { scancodes: false };
+        keyboard_menu(ui, view.layout, !keysyms)
+    }
+
     /// The Console tab of the selected VM or host. `ssh_user`: the one
     /// chosen for the VM (empty: the default).
     pub fn tab(
@@ -860,7 +1205,6 @@ impl Consoles {
         let undocked = self.is_undocked(key);
         let scale = self.scale;
         let view = self.open(backend, key);
-        let layout = view.layout;
         let status = view.handle.status();
         let connected = matches!(status, ConsoleStatus::Connected { .. });
         let mut requests = Requests::default();
@@ -922,18 +1266,12 @@ impl Consoles {
         // right end. The console's state is not on this row: with the
         // controls at the right a long line ran under them.
         ui.horizontal(|ui| {
-            match &key.1 {
-                ConsoleTarget::Host(_) => {
-                    ui.label(RichText::new(fill(t.con_host, &[("name", title)])).strong());
-                }
-                ConsoleTarget::Vm(_) => {
-                    let keysyms = status == ConsoleStatus::Connected { scancodes: false };
-                    if let Some(chosen) = keyboard_menu(ui, layout, !keysyms) {
-                        action = Some(chosen);
-                    }
-                }
+            if let ConsoleTarget::Host(_) = &key.1 {
+                ui.label(RichText::new(fill(t.con_host, &[("name", title)])).strong());
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // In a small window what does not fit goes to a second row.
+            let right = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(right, |ui| {
                 if ui.button(t.con_fullscreen).clicked() {
                     requests.fullscreen = true;
                 }
@@ -1050,7 +1388,8 @@ impl Consoles {
                 if ui.input(|i| i.viewport().close_requested()) {
                     redock = true;
                 }
-                let mut cad = false;
+                let (mut cad, mut paste) = (false, false);
+                let can_paste = view.can_paste();
                 let mut buttons = |ui: &mut Ui| {
                     if ui.button(t.con_redock).clicked() {
                         redock = true;
@@ -1058,6 +1397,7 @@ impl Consoles {
                     if ui.button(t.con_send_cad).clicked() {
                         cad = true;
                     }
+                    paste |= paste_button(ui, can_paste);
                 };
                 let mut central = egui::CentralPanel::default();
                 if let Some(frame) = frame.as_deref_mut() {
@@ -1077,6 +1417,9 @@ impl Consoles {
                 });
                 if cad {
                     view.handle.send_ctrl_alt_del();
+                }
+                if paste {
+                    view.ask_clipboard(ui.ctx());
                 }
                 if let Some(frame) = frame.as_deref() {
                     frame.edges(ui.ctx());
@@ -1114,6 +1457,9 @@ impl Consoles {
                     }
                     if ui.button(t.con_send_cad).clicked() {
                         view.handle.send_ctrl_alt_del();
+                    }
+                    if paste_button(ui, view.can_paste()) {
+                        view.ask_clipboard(ui.ctx());
                     }
                 });
                 // Full screen always fits the console to the screen.

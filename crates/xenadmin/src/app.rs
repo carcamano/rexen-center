@@ -2347,31 +2347,6 @@ impl XenAdminApp {
             return;
         }
         if self.tab == Tab::Console {
-            let external = ui
-                .horizontal(|ui| {
-                    let r = match subject {
-                        Subject::Vm(_, vm) => {
-                            crate::dev_ui::console_buttons(ui, conn, Some(vm), None)
-                        }
-                        Subject::Host(r, _) => {
-                            crate::dev_ui::console_buttons(ui, conn, None, Some(r))
-                        }
-                        _ => None,
-                    };
-                    if let Some(note) = &self.dev.console_note {
-                        ui.label(RichText::new(note).weak());
-                    }
-                    r
-                })
-                .inner;
-            if let Some(request) = external {
-                let vm = match subject {
-                    Subject::Vm(r, _) => Some(r),
-                    _ => None,
-                };
-                self.dev
-                    .console_request(state, conn, vm, request, &mut self.ops, &self.backend);
-            }
             let (key, title) = match subject {
                 Subject::Vm(r, vm) => (
                     (conn.id, ConsoleTarget::Vm(r.clone())),
@@ -2383,6 +2358,32 @@ impl XenAdminApp {
                 ),
                 _ => return,
             };
+            let (external, keyboard) = ui
+                .horizontal_wrapped(|ui| {
+                    let r = match subject {
+                        Subject::Vm(_, vm) => {
+                            crate::dev_ui::console_buttons(ui, conn, Some(vm), None)
+                        }
+                        Subject::Host(r, _) => {
+                            crate::dev_ui::console_buttons(ui, conn, None, Some(r))
+                        }
+                        _ => None,
+                    };
+                    let keyboard = self.consoles.keyboard_buttons(ui, &self.backend, &key);
+                    if let Some(note) = &self.dev.console_note {
+                        ui.label(RichText::new(note).weak());
+                    }
+                    (r, keyboard)
+                })
+                .inner;
+            if let Some(request) = external {
+                let vm = match subject {
+                    Subject::Vm(r, _) => Some(r),
+                    _ => None,
+                };
+                self.dev
+                    .console_request(state, conn, vm, request, &mut self.ops, &self.backend);
+            }
             let vm = match subject {
                 Subject::Vm(r, vm) => Some((r, vm)),
                 _ => None,
@@ -2393,7 +2394,7 @@ impl XenAdminApp {
             let action = self
                 .consoles
                 .tab(ui, &self.backend, conn, &key, &title, &chosen.ssh_user);
-            match (action, vm) {
+            match (action.or(keyboard), vm) {
                 (Some(TabAction::Vm(action)), Some((r, _))) => {
                     let request = xen_core::ActionRequest::Vm {
                         vm: r.clone(),

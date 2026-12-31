@@ -202,6 +202,10 @@ pub struct Keyboard {
     /// Mac's Option); an Alt pressed and released around that character
     /// would open the menu in a Windows guest.
     waiting: BTreeMap<KeyCode, bool>,
+    /// V went down here, as a key or as a paste, and is not up yet.
+    v_down: bool,
+    /// Ctrl went up and no key went down since.
+    ctrl_let_go: bool,
 }
 
 fn input(code: KeyCode, down: bool, shift: bool) -> Input {
@@ -210,6 +214,12 @@ fn input(code: KeyCode, down: bool, shift: bool) -> Input {
         scancode: code.scancode(),
         keysym: code.keysym(shift),
     }
+}
+
+/// The inputs of one stroke typed from no modifier held: they all go up
+/// again.
+pub fn stroke_inputs(stroke: Stroke) -> Vec<Input> {
+    Keyboard::default().stroke(stroke.key, Some(stroke.shift), stroke.altgr)
 }
 
 impl Keyboard {
@@ -243,6 +253,7 @@ impl Keyboard {
     /// the key is one (then the key itself is not sent).
     pub fn key(&mut self, code: KeyCode, pressed: bool) -> (Vec<Input>, Option<Shortcut>) {
         let mut out = Vec::new();
+        self.ctrl_let_go = !pressed && matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight);
         if pressed {
             self.right_ctrl_alone = code == KeyCode::ControlRight;
             let shortcut = self.shortcut(code);
@@ -275,6 +286,7 @@ impl Keyboard {
     /// Releases every key still held (focus lost).
     pub fn release_all(&mut self) -> Vec<Input> {
         self.right_ctrl_alone = false;
+        self.ctrl_let_go = false;
         self.waiting.clear();
         std::mem::take(&mut self.held)
             .into_iter()
@@ -346,6 +358,7 @@ impl Keyboard {
             return out;
         }
         self.right_ctrl_alone = code == Some(KeyCode::ControlRight);
+        self.ctrl_let_go = false;
         // Alt, not AltGr: the toolkit does not count AltGr as Alt.
         let alt = local.modifiers.alt;
         let typed = local.text.filter(|_| !(alt && !mac) && !self.meta());
@@ -424,6 +437,36 @@ impl Keyboard {
         }
         out.inputs.extend(self.stroke(key, shift, false));
         out
+    }
+
+    /// Notes that V went down: a key event, or (`paste`) the paste event
+    /// that stands for Ctrl+V. Without Ctrl that one was another key's
+    /// (Shift+Insert, a Paste key).
+    pub fn v_pressed(&mut self, paste: bool) {
+        self.v_down = !paste || self.ctrl();
+    }
+
+    /// V went up. egui-winit says nothing when Ctrl+V finds the clipboard
+    /// empty, so a V that goes up without having gone down, with Ctrl, was
+    /// that: the inputs that press it in the guest after all.
+    pub fn v_released(&mut self, code: KeyCode) -> Vec<Input> {
+        let lost = !std::mem::take(&mut self.v_down);
+        let tap = [input(code, true, false), input(code, false, false)];
+        let ctrl = KeyCode::ControlLeft;
+        if lost && self.ctrl() {
+            tap.into()
+        } else if lost && self.ctrl_let_go {
+            // Ctrl went up before V did.
+            let [down, up] = tap;
+            vec![
+                input(ctrl, true, false),
+                down,
+                up,
+                input(ctrl, false, false),
+            ]
+        } else {
+            Vec::new()
+        }
     }
 
     fn meta(&self) -> bool {
@@ -927,6 +970,32 @@ mod tests {
         let r = p.kb.key_for_layout(p.layout, local, false);
         assert_eq!(p.take(r.inputs), "Quote KeyA");
         p.all_up();
+    }
+
+    #[test]
+    fn a_v_that_only_comes_up_was_ctrl_v() {
+        let v = KeyCode::KeyV;
+        let mut kb = Keyboard::default();
+        kb.key(KeyCode::ControlLeft, true);
+        assert_eq!(kb.v_released(v).len(), 2);
+        // Seen going down, as a key or as a paste: nothing to make up for.
+        for paste in [false, true] {
+            kb.v_pressed(paste);
+            assert_eq!(kb.v_released(v), []);
+        }
+        kb.key(KeyCode::ControlLeft, false);
+        assert_eq!(kb.v_released(v).len(), 4, "with its own Ctrl");
+        // Without Ctrl it was pressed somewhere else.
+        kb.key(KeyCode::KeyA, true);
+        assert_eq!(kb.v_released(v), []);
+        // Shift+Insert pastes too, and says nothing about V.
+        kb.v_pressed(true);
+        kb.key(KeyCode::ControlLeft, true);
+        assert_eq!(kb.v_released(v).len(), 2);
+        // Focus lost in between.
+        kb.key(KeyCode::ControlLeft, false);
+        kb.release_all();
+        assert_eq!(kb.v_released(v), []);
     }
 
     #[test]

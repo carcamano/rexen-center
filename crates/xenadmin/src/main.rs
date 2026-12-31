@@ -32,6 +32,7 @@ mod balance_ui;
 mod branding;
 mod cli;
 mod console_keys;
+mod console_paste;
 mod console_view;
 mod controls;
 mod cpm_strings;

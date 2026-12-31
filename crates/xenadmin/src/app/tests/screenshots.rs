@@ -336,6 +336,84 @@ fn console_statistics_screenshot() {
     shoot(&mut h, &dir, "console-statistics-dark.png");
 }
 
+/// The Console tab's keyboard and terminal controls: the Open In menu, the
+/// guest keyboard's menu, the question before Paste as Keystrokes, its
+/// progress, and the toolbar in a small window; for checking by eye.
+///
+/// ```text
+/// REXEN_SCREENSHOTS_DIR=/some/dir cargo test -p xenadmin \
+///   --features readme-screenshots console_keyboard_screenshots -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "writes screenshots to REXEN_SCREENSHOTS_DIR (mock server only)"]
+fn console_keyboard_screenshots() {
+    let dir =
+        PathBuf::from(std::env::var("REXEN_SCREENSHOTS_DIR").expect("set REXEN_SCREENSHOTS_DIR"));
+    std::fs::create_dir_all(&dir).expect("the screenshot folder");
+    let runtime = runtime();
+    let server = runtime.block_on(MockServer::start(false));
+    let t = tab_strings();
+    let (width, height) = (720, 400);
+    let console = server.console(DB);
+    console.resize(width, height);
+    paint_console(&console, &console_pixels(width, height));
+    for (theme, size, name) in [
+        (ThemeSetting::Light, SIZE, "light"),
+        (ThemeSetting::Dark, egui::vec2(900.0, 640.0), "small-dark"),
+    ] {
+        let mut h = sized_screenshot_harness(&runtime, None, size);
+        set_theme(&mut h, theme);
+        connect_through_dialog(&mut h, &server.address(), xapi_mock::PASSWORD);
+        step_until(&mut h, "tree", |h| {
+            h.query_by_label("Lab Pool").is_some()
+                && first_conn(h).is_some_and(|c| c.status.is_connected())
+        });
+        let conn = first_conn(&h).unwrap().id;
+        let vm = Ref::<Vm>::new(DB);
+        let key: ConsoleKey = (conn, ConsoleTarget::Vm(vm.clone()));
+        select(&mut h, Selection::Vm(conn, vm));
+        if server.vm_power_state(DB) != "Running" {
+            click_first(&mut h, strings().action_start);
+            step_until(&mut h, "db-01 running", |_| {
+                server.vm_power_state(DB) == "Running"
+            });
+        }
+        settle(&mut h);
+        if h.state().tab != Tab::Console {
+            tab(&mut h, t.tab_console);
+        }
+        step_until(&mut h, "the guest's screen", |h| connected(h, &key));
+        shoot(&mut h, &dir, &format!("console-toolbar-{name}.png"));
+
+        h.get_by_label(t.con_open_in).click();
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("console-open-in-{name}.png"));
+        h.get_by_label(t.con_open_in).click();
+        settle(&mut h);
+        h.get_by_label(t.con_keyboard).click();
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("console-guest-keyboard-{name}.png"));
+        h.get_by_label(t.con_keyboard_same).click();
+        settle(&mut h);
+
+        h.get_by_label(t.con_paste_keys).click();
+        h.step();
+        let text = "sudo apt update\nécho 5€ — ok\n".repeat(8);
+        h.event(egui::Event::Paste(text));
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("console-paste-which-{name}.png"));
+        h.get_by_label(t.con_keyboard_abnt2).click();
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("console-paste-question-{name}.png"));
+        h.get_by_label(t.con_paste_type_without).click();
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("console-paste-progress-{name}.png"));
+        h.state_mut().options_open = true;
+        settle(&mut h);
+        shoot(&mut h, &dir, &format!("console-options-{name}.png"));
+    }
+}
+
 #[test]
 #[ignore = "writes a screenshot to REXEN_SCREENSHOTS_DIR"]
 fn small_window_screenshots() {
