@@ -453,6 +453,55 @@ fn vtpm_manager_and_memory_settings() {
     }
 }
 
+/// Open In > System Terminal says why it cannot be used, and New Window
+/// undocks as the Undock button does.
+#[test]
+fn the_open_in_menu_explains_a_missing_ssh_and_opens_a_window() {
+    let runtime = runtime();
+    let (server, mut h) = device_window(&runtime);
+    let d = dev_strings();
+    let t = crate::tab_strings::tab_strings();
+    server.set_field(
+        "vm_guest_metrics",
+        "OpaqueRef:vm-guest-metrics-web",
+        "networks",
+        json!({}),
+    );
+    select_vm(&mut h, WEB);
+    tab(&mut h, t.tab_console);
+    step_until(&mut h, "no address", |h| {
+        shows(h, d.ssh_button) && !enabled(h, d.ssh_button)
+    });
+    press(&mut h, t.con_open_in);
+    assert!(!enabled(&h, t.con_system_terminal));
+    assert!(shows(&h, d.ssh_why_no_guest_address));
+    press(&mut h, t.con_new_window);
+    let key = (
+        conn(&h),
+        xen_core::console::ConsoleTarget::Vm(Ref::new(WEB)),
+    );
+    assert!(h.state().consoles.is_undocked(&key));
+    assert!(h.state().dev.launched.is_empty());
+}
+
+/// The messages name the terminal, not a file nobody selected.
+#[test]
+fn the_ssh_messages_say_what_is_missing() {
+    use crate::dev_strings::{ssh_error_text, ssh_launch_error_text};
+    use xen_core::consoles::SshError;
+    use xen_core::settings::SshConsole;
+    let d = dev_strings();
+    assert_eq!(ssh_error_text(&SshError::NoTerminal), d.ssh_no_terminal);
+    assert!(ssh_error_text(&SshError::TerminalMissing("kitty".into())).contains("kitty"));
+    let error = std::io::Error::other("no such program");
+    let text = ssh_launch_error_text(SshConsole::System, &error);
+    assert!(text.contains("no such program") && !text.contains("file"));
+    assert_eq!(
+        ssh_launch_error_text(SshConsole::Putty, &error),
+        d.ssh_failed
+    );
+}
+
 #[test]
 fn external_ssh_and_remote_desktop_consoles() {
     let runtime = runtime();
@@ -492,12 +541,68 @@ fn external_ssh_and_remote_desktop_consoles() {
         .external_tools
         .clone();
     let expected =
-        consoles::ssh_command(&tools, Platform::current(), "root", "127.0.0.1", |_| true).unwrap();
+        consoles::ssh_command(&tools, Platform::current(), None, "127.0.0.1", |_| true).unwrap();
     assert_eq!(h.state().dev.launched, vec![expected.to_string()]);
     assert!(shows(
         &h,
         &fill(d.console_launched, &[("command", &expected.to_string())])
     ));
+
+    // The same terminal next to Undock, as a user chosen for this VM.
+    let t = crate::tab_strings::tab_strings();
+    let user_item = |user: &str| fill(t.con_ssh_user, &[("user", user)]);
+    press(&mut h, t.con_open_in);
+    assert!(shows(&h, t.con_new_window));
+    press(&mut h, &user_item("root"));
+    let field = |h: &Harness<'_, XenAdminApp>| h.state().dev.ssh_user.is_some();
+    assert!(field(&h));
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, d.ssh_user_label)
+        .focus();
+    h.step();
+    h.event(egui::Event::Text("-oProxyCommand=id".into()));
+    settle(&mut h);
+    assert!(shows(&h, d.ssh_user_invalid));
+    assert!(!enabled(&h, d.ok), "a name like an option is refused");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("debian".into()));
+    settle(&mut h);
+    press(&mut h, d.ok);
+    step_until(&mut h, "the user is remembered", |h| {
+        let p = h.state().backend.state().settings.preferences.clone();
+        p.vm_consoles.values().any(|c| c.ssh_user == "debian")
+    });
+    settle(&mut h);
+    press(&mut h, t.con_open_in);
+    assert!(shows(&h, &user_item("debian")));
+    press(&mut h, t.con_system_terminal);
+    let expected = consoles::ssh_command(
+        &tools,
+        Platform::current(),
+        Some("debian"),
+        "127.0.0.1",
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(h.state_mut().dev.launched.pop(), Some(expected.to_string()));
+
+    // A terminal set in Options that is not there: said so, by its name.
+    let mut prefs = h.state().backend.state().settings.preferences.clone();
+    prefs.external_tools.terminal_command = "/nonexistent/terminal --hold".into();
+    let wanted = prefs.clone();
+    h.state().backend.send(Command::SetPreferences(prefs));
+    step_until(&mut h, "the terminal's command", |h| {
+        h.state().backend.state().settings.preferences == wanted
+    });
+    press(&mut h, d.ssh_button);
+    assert!(shows(
+        &h,
+        &fill(
+            d.ssh_terminal_missing,
+            &[("program", "/nonexistent/terminal")]
+        )
+    ));
+    press(&mut h, d.cancel);
+    assert_eq!(h.state().dev.launched.len(), 1);
 
     // Turn on Remote Desktop (asked first), then open it.
     press(&mut h, d.rdp_turn_on);

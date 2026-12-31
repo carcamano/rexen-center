@@ -2374,15 +2374,39 @@ impl XenAdminApp {
                 ),
                 _ => return,
             };
-            if let Some(TabAction::Vm(action)) =
-                self.consoles.tab(ui, &self.backend, conn, &key, &title)
-                && let ConsoleTarget::Vm(vm) = &key.1
-            {
-                let request = xen_core::ActionRequest::Vm {
-                    vm: vm.clone(),
-                    action,
-                };
-                self.ops.request(conn, request, &self.backend);
+            let vm = match subject {
+                Subject::Vm(r, vm) => Some((r, vm)),
+                _ => None,
+            };
+            let chosen = vm
+                .map(|(_, vm)| state.settings.preferences.vm_console(&vm.uuid))
+                .unwrap_or_default();
+            let action = self
+                .consoles
+                .tab(ui, &self.backend, conn, &key, &title, &chosen.ssh_user);
+            match (action, vm) {
+                (Some(TabAction::Vm(action)), Some((r, _))) => {
+                    let request = xen_core::ActionRequest::Vm {
+                        vm: r.clone(),
+                        action,
+                    };
+                    self.ops.request(conn, request, &self.backend);
+                }
+                (Some(TabAction::Terminal(address)), vm) => {
+                    let request = crate::dev_ui::ConsoleRequest::Ssh(address);
+                    self.dev.console_request(
+                        state,
+                        conn,
+                        vm.map(|(r, _)| r),
+                        request,
+                        &mut self.ops,
+                        &self.backend,
+                    );
+                }
+                (Some(TabAction::SshUser), Some((_, vm))) => {
+                    self.dev.ssh_user = Some(crate::dev_ui::SshUserDialog::open(state, vm));
+                }
+                _ => {}
             }
             return;
         }

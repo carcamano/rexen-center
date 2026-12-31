@@ -52,6 +52,12 @@ string_table! {
     con_gone = "This console is no longer available.",
     con_undocked_here = "The console is in its own window. Use Redock to bring it back.",
     con_window_title = "{name} - Console",
+    /// The menu next to Undock
+    con_open_in = "Open In",
+    con_new_window = "New Window (Alt+Shift+U)",
+    con_system_terminal = "System Terminal (SSH)",
+    /// `{user}`: the login name
+    con_ssh_user = "SSH User: {user}...",
     /// `{updates}`, `{kilobytes}`: per second
     con_stats_rate = "{updates} updates/s, {kilobytes} kB/s",
     /// `{median}`, `{p95}`: milliseconds between updates

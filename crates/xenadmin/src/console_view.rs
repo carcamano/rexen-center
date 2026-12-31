@@ -13,6 +13,7 @@ use egui::{
 };
 use xapi::{VmOperations, VmPowerState};
 use xen_core::console::{self, ConsoleEvent, ConsoleHandle, ConsoleStatus, ConsoleTarget};
+use xen_core::consoles::{self, DEFAULT_SSH_USER, SshState};
 use xen_core::{BackendHandle, Command, ConnectionId, ConnectionView, VmAction};
 use xen_vnc::{Cursor, Input, KeyCode};
 
@@ -546,6 +547,52 @@ impl Ord for ConsoleKeyOrd {
 pub enum TabAction {
     /// Start or resume the VM ("Click here to start it").
     Vm(VmAction),
+    /// Open In > System Terminal: SSH to this address.
+    Terminal(String),
+    /// Open In > SSH User.
+    SshUser,
+}
+
+/// The menu next to Undock: the other places to have this console in.
+/// `user` is the VM's SSH user (none for a server's console, always root).
+fn open_in_menu(
+    ui: &mut Ui,
+    ssh: &SshState,
+    user: Option<&str>,
+    undocked: bool,
+    requests: &mut Requests,
+) -> Option<TabAction> {
+    let t = tab_strings();
+    let mut action = None;
+    let button = crate::controls::pull_down_button(ui, t.con_open_in);
+    crate::controls::menu_popup(&button).show(|ui| {
+        if ui
+            .add_enabled(!undocked, Button::new(t.con_new_window))
+            .clicked()
+        {
+            requests.dock = true;
+        }
+        let terminal = ui.add_enabled(ssh.address.is_some(), Button::new(t.con_system_terminal));
+        if terminal.clicked() {
+            action = ssh.address.clone().map(TabAction::Terminal);
+        }
+        if let Some(why) = ssh.unavailable {
+            // In the menu itself: a disabled item's tooltip is easy to miss.
+            ui.label(RichText::new(crate::dev_strings::ssh_unavailable_text(why)).weak());
+        }
+        if let Some(user) = user {
+            ui.separator();
+            let user = if user.is_empty() {
+                DEFAULT_SSH_USER
+            } else {
+                user
+            };
+            if ui.button(fill(t.con_ssh_user, &[("user", user)])).clicked() {
+                action = Some(TabAction::SshUser);
+            }
+        }
+    });
+    action
 }
 
 impl Consoles {
@@ -616,7 +663,8 @@ impl Consoles {
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Fullscreen(on));
     }
 
-    /// The Console tab of the selected VM or host.
+    /// The Console tab of the selected VM or host. `ssh_user`: the one
+    /// chosen for the VM (empty: the default).
     pub fn tab(
         &mut self,
         ui: &mut Ui,
@@ -624,6 +672,7 @@ impl Consoles {
         conn: &ConnectionView,
         key: &ConsoleKey,
         title: &str,
+        ssh_user: &str,
     ) -> Option<TabAction> {
         let t = tab_strings();
         let mut action = None;
@@ -702,6 +751,18 @@ impl Consoles {
                 let dock = if undocked { t.con_redock } else { t.con_undock };
                 if ui.button(dock).clicked() {
                     requests.dock = true;
+                }
+                let (ssh, user) = match &key.1 {
+                    ConsoleTarget::Vm(r) => (
+                        model.get(r).map(|vm| consoles::vm_ssh(model, vm)),
+                        Some(ssh_user),
+                    ),
+                    ConsoleTarget::Host(r) => (Some(consoles::host_ssh(model, r)), None),
+                };
+                if let Some(ssh) = ssh
+                    && let Some(chosen) = open_in_menu(ui, &ssh, user, undocked, &mut requests)
+                {
+                    action = Some(chosen);
                 }
                 let mut scale_box = scale;
                 if ui.checkbox(&mut scale_box, t.con_scale).changed() {

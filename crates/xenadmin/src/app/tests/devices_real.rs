@@ -786,7 +786,7 @@ pub(super) fn f14a_run(h: &mut Harness<'_, XenAdminApp>, template: &str) -> Stri
             ),
         );
         let tools = ExternalTools::default();
-        let ssh = consoles::ssh_command(&tools, Platform::current(), "root", "127.0.0.1", |_| true)
+        let ssh = consoles::ssh_command(&tools, Platform::current(), None, "127.0.0.1", |_| true)
             .unwrap();
         let putty = ExternalTools {
             ssh_console: SshConsole::Putty,
@@ -804,7 +804,7 @@ pub(super) fn f14a_run(h: &mut Harness<'_, XenAdminApp>, template: &str) -> Stri
             &mut log,
             format!(
                 "dry run (nothing started, local address): SSH '{ssh}', PuTTY '{}', Remote Desktop '{rdp}'",
-                consoles::ssh_command(&putty, Platform::Windows, "root", "127.0.0.1", |_| true)
+                consoles::ssh_command(&putty, Platform::Windows, None, "127.0.0.1", |_| true)
                     .unwrap()
             ),
         );
