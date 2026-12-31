@@ -13,6 +13,7 @@
 //! through [`OpsUi`] (which asks the original's questions first).
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{
@@ -1475,6 +1476,9 @@ pub struct DevUi {
     /// The port probed for Remote Desktop (0: 3389; tests use a local
     /// listener's).
     pub rdp_port: u16,
+    /// Whether a program is installed (none: [`consoles::program_exists`];
+    /// tests say which are, so that they do not depend on the machine).
+    pub program_exists: Option<fn(&Path) -> bool>,
     pub errors: Vec<String>,
 }
 
@@ -1789,7 +1793,7 @@ impl DevUi {
                     Platform::current(),
                     user.as_deref(),
                     &address,
-                    consoles::program_exists,
+                    self.program_exists.unwrap_or(consoles::program_exists),
                 );
                 self.ssh_problem = match command {
                     Ok(cmd) => self

@@ -5,6 +5,8 @@
 //! dialog and wizard from the Memory tab, and the external SSH and Remote
 //! Desktop consoles (command lines recorded, nothing started).
 
+use std::path::Path;
+
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -529,7 +531,10 @@ fn external_ssh_and_remote_desktop_consoles() {
     tab(&mut h, crate::tab_strings::tab_strings().tab_console);
     step_until(&mut h, "the console buttons", |h| shows(h, d.rdp_turn_on));
 
-    // SSH: the platform's terminal with ssh root@<address>.
+    // SSH: the platform's terminal with ssh root@<address>. Which programs
+    // are installed is said here, not looked up on this machine.
+    let installed: fn(&Path) -> bool = |p| p == Path::new("x-terminal-emulator");
+    h.state_mut().dev.program_exists = Some(installed);
     assert!(enabled(&h, d.ssh_button));
     press(&mut h, d.ssh_button);
     let tools = h
@@ -541,7 +546,7 @@ fn external_ssh_and_remote_desktop_consoles() {
         .external_tools
         .clone();
     let expected =
-        consoles::ssh_command(&tools, Platform::current(), None, "127.0.0.1", |_| true).unwrap();
+        consoles::ssh_command(&tools, Platform::current(), None, "127.0.0.1", installed).unwrap();
     assert_eq!(h.state().dev.launched, vec![expected.to_string()]);
     assert!(shows(
         &h,
@@ -580,12 +585,26 @@ fn external_ssh_and_remote_desktop_consoles() {
         Platform::current(),
         Some("debian"),
         "127.0.0.1",
-        |_| true,
+        installed,
     )
     .unwrap();
     assert_eq!(h.state_mut().dev.launched.pop(), Some(expected.to_string()));
 
+    // No terminal installed: Linux says so; macOS and Windows start their
+    // own without looking for it.
+    h.state_mut().dev.program_exists = Some(|_| false);
+    press(&mut h, d.ssh_button);
+    if Platform::current() == Platform::Linux {
+        assert!(shows(&h, d.ssh_no_terminal));
+        press(&mut h, d.cancel);
+    } else {
+        assert_eq!(h.state_mut().dev.launched.pop(), Some(expected.to_string()));
+    }
+    assert_eq!(h.state().dev.launched.len(), 1);
+
     // A terminal set in Options that is not there: said so, by its name.
+    // The real lookup, of a path that no machine has.
+    h.state_mut().dev.program_exists = None;
     let mut prefs = h.state().backend.state().settings.preferences.clone();
     prefs.external_tools.terminal_command = "/nonexistent/terminal --hold".into();
     let wanted = prefs.clone();
