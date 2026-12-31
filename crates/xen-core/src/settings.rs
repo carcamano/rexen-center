@@ -175,6 +175,10 @@ pub struct VmConsole {
     /// The login name for SSH; empty: `root`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ssh_user: String,
+    /// The guest's keyboard layout ([`xen_vnc::GuestLayout::tag`]); empty,
+    /// or one this version does not know: the same as the local one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keyboard: String,
 }
 
 /// The colour theme (this console's own; the original had none).
@@ -448,6 +452,9 @@ mod tests {
         settings
             .preferences
             .change_vm_console("uuid-1", |c| c.ssh_user = "debian".into());
+        settings
+            .preferences
+            .change_vm_console("uuid-2", |c| c.keyboard = "br-abnt2".into());
         settings.upsert_server(SavedServer {
             address: "10.0.0.1".into(),
             username: "root".into(),
@@ -511,6 +518,26 @@ mod tests {
         assert_eq!(p.vm_console("uuid-2"), VmConsole::default());
         p.change_vm_console("uuid-1", |c| c.ssh_user.clear());
         assert!(p.vm_consoles.is_empty());
+    }
+
+    /// A layout a later version wrote does not make the file unreadable,
+    /// and is kept.
+    #[test]
+    fn an_unknown_keyboard_layout_is_kept() {
+        let paths = ConfigPaths::at(temp_dir("keyboard"));
+        fs::create_dir_all(&paths.dir).unwrap();
+        fs::write(
+            paths.settings_file(),
+            "[preferences.vm_consoles.uuid-1]\nkeyboard = \"tlh\"\n",
+        )
+        .unwrap();
+        let mut s = load_settings(&paths).unwrap();
+        let tag = s.preferences.vm_console("uuid-1").keyboard;
+        assert_eq!(xen_vnc::GuestLayout::from_tag(&tag), None);
+        s.preferences
+            .change_vm_console("uuid-1", |c| c.ssh_user = "debian".into());
+        assert_eq!(s.preferences.vm_console("uuid-1").keyboard, "tlh");
+        let _ = fs::remove_dir_all(&paths.dir);
     }
 
     #[test]

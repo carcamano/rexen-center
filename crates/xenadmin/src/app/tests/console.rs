@@ -468,6 +468,144 @@ fn the_console_tab_shows_the_guest_and_sends_input() {
     });
 }
 
+/// The mock's running VM with its console shown and focused.
+fn focused_console(
+    runtime: &tokio::runtime::Runtime,
+    ext_key: bool,
+) -> (
+    MockServer,
+    Harness<'static, XenAdminApp>,
+    ConsoleKey,
+    xen_vnc::testing::MockConsole,
+) {
+    let (server, mut harness) = mock_harness(runtime);
+    let conn = first_conn(&harness).unwrap().id;
+    let vm = Ref::<Vm>::new("OpaqueRef:vm-0001");
+    let key: ConsoleKey = (conn, ConsoleTarget::Vm(vm.clone()));
+    let guest = server.console(vm.as_str());
+    guest.set_ext_key(ext_key);
+    harness.state_mut().selection = Some(Selection::Vm(conn, vm));
+    settle(&mut harness);
+    click_first(&mut harness, tab_strings().tab_console);
+    step_until(&mut harness, "the console", |h| {
+        connected(h, &key)
+            && (!ext_key || status(h, &key) == Some(ConsoleStatus::Connected { scancodes: true }))
+    });
+    let center = image_rect(&harness, &key).center();
+    click_at(&mut harness, center);
+    guest.clear_received();
+    (server, harness, key, guest)
+}
+
+/// A key as egui-winit reports it: the key event, then its text.
+fn typed_key(h: &Harness<'_, XenAdminApp>, key: Key, text: &str) {
+    key_event(h, key, Some(key), true);
+    h.event(Event::Text(text.into()));
+    key_event(h, key, Some(key), false);
+}
+
+fn chosen_keyboards(h: &Harness<'_, XenAdminApp>) -> Vec<String> {
+    let state = h.state().backend.state();
+    let consoles = &state.settings.preferences.vm_consoles;
+    consoles.values().map(|c| c.keyboard.clone()).collect()
+}
+
+/// A guest layout chosen in the toolbar is remembered for the VM, and the
+/// characters typed here then go as the keys that type them there. Keys do
+/// not stay down when the console loses the keyboard.
+#[test]
+fn a_guest_keyboard_layout_is_chosen_remembered_and_used() {
+    let runtime = runtime();
+    let (_server, mut h, key, guest) = focused_console(&runtime, true);
+    let t = tab_strings();
+
+    // Same as Mine: by position, the text is not used.
+    typed_key(&h, Key::Slash, "/");
+    step_until(&mut h, "the position", |_| guest.scancodes().len() == 2);
+    assert_eq!(guest.scancodes(), [(true, 0x35), (false, 0x35)]);
+    assert!(chosen_keyboards(&h).is_empty());
+
+    h.get_by_label(t.con_keyboard).click();
+    settle(&mut h);
+    h.get_by_label(t.con_keyboard_abnt2).click();
+    step_until(&mut h, "the choice", |h| {
+        chosen_keyboards(h) == ["br-abnt2"]
+    });
+    settle(&mut h);
+    let label = fill(t.con_keyboard_chosen, &[("layout", t.con_keyboard_abnt2)]);
+    h.get_by_label(&label);
+    let center = image_rect(&h, &key).center();
+    click_at(&mut h, center);
+    guest.clear_received();
+    typed_key(&h, Key::Slash, "/");
+    typed_key(&h, Key::Semicolon, ";");
+    step_until(&mut h, "the keys", |_| guest.scancodes().len() == 4);
+    assert_eq!(
+        guest.scancodes(),
+        [(true, 0x73), (false, 0x73), (true, 0x35), (false, 0x35)]
+    );
+
+    // A character the layout does not have: nothing goes, and it is said.
+    guest.clear_received();
+    typed_key(&h, Key::Num5, "€");
+    h.step();
+    step_until(&mut h, "the note", |h| {
+        h.query_by_label(t.con_cannot_type).is_some()
+    });
+    assert!(guest.scancodes().is_empty());
+
+    // The window goes to the back with Shift and an arrow held.
+    let held = |h: &mut Harness<'_, XenAdminApp>, what: &str| {
+        guest.clear_received();
+        for k in [Key::ShiftLeft, Key::ArrowUp] {
+            key_event(h, k, Some(k), true);
+        }
+        step_until(h, what, |_| guest.scancodes().len() == 2);
+    };
+    let released = |h: &mut Harness<'_, XenAdminApp>, what: &str| {
+        step_until(h, what, |_| guest.scancodes().len() == 4);
+        let mut up = guest.scancodes().split_off(2);
+        up.sort_unstable();
+        assert_eq!(up, [(false, 0x2a), (false, 0xc8)], "{what}");
+    };
+    held(&mut h, "held");
+    h.event(Event::WindowFocused(false));
+    released(&mut h, "released with the window's focus");
+    h.event(Event::WindowFocused(true));
+    // And when another tab takes the console's place.
+    held(&mut h, "held again");
+    click_first(&mut h, t.tab_general);
+    released(&mut h, "released with the tab");
+}
+
+/// A console in keysym mode follows the local layout already: the choice
+/// is not offered, and one made before changes nothing.
+#[test]
+fn a_guest_layout_does_not_change_a_keysym_console() {
+    let runtime = runtime();
+    let (_server, mut h, key, guest) = focused_console(&runtime, false);
+    let t = tab_strings();
+    let uuid = {
+        let conn = first_conn(&h).unwrap();
+        let ConsoleTarget::Vm(vm) = &key.1 else {
+            unreachable!()
+        };
+        conn.model.get(vm).unwrap().uuid.clone()
+    };
+    let mut p = h.state().backend.state().settings.preferences.clone();
+    p.change_vm_console(&uuid, |c| c.keyboard = "br-abnt2".into());
+    h.state().backend.send(Command::SetPreferences(p));
+    step_until(&mut h, "the choice", |h| {
+        chosen_keyboards(h) == ["br-abnt2"]
+    });
+    settle(&mut h);
+    typed_key(&h, Key::Slash, "/");
+    step_until(&mut h, "the keysym", |_| guest.keysyms().len() == 2);
+    assert_eq!(guest.keysyms(), [(true, 0x2f), (false, 0x2f)]);
+    let label = fill(t.con_keyboard_chosen, &[("layout", t.con_keyboard_abnt2)]);
+    assert!(h.get_by_label(&label).accesskit_node().is_disabled());
+}
+
 /// Starting a VM from the window switches to its Console tab once it runs;
 /// a shut-down VM's tab offers to start it; the host's console is dom0's.
 #[test]

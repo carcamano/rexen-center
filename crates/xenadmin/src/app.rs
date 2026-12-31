@@ -524,6 +524,15 @@ impl XenAdminApp {
             .set_statistics(state.settings.preferences.console_statistics);
         self.consoles
             .retain(selected.as_ref(), |c| state.connection(c).is_some());
+        self.consoles.release_hidden();
+        self.consoles.set_layouts(|(c, target)| {
+            let ConsoleTarget::Vm(r) = target else {
+                return None;
+            };
+            let vm = state.connection(*c)?.model.get(r)?;
+            let chosen = state.settings.preferences.vm_console(&vm.uuid);
+            xen_vnc::GuestLayout::from_tag(&chosen.keyboard)
+        });
         self.console_on_start.append(&mut self.ops.started);
         let running = |c: ConnectionId, r: &Ref<Vm>| {
             state
@@ -2402,6 +2411,12 @@ impl XenAdminApp {
                         &mut self.ops,
                         &self.backend,
                     );
+                }
+                (Some(TabAction::Keyboard(layout)), Some((_, vm))) => {
+                    let mut preferences = state.settings.preferences.clone();
+                    let tag = layout.map(xen_vnc::GuestLayout::tag).unwrap_or_default();
+                    preferences.change_vm_console(&vm.uuid, |c| c.keyboard = tag.to_owned());
+                    self.backend.send(Command::SetPreferences(preferences));
                 }
                 (Some(TabAction::SshUser), Some((_, vm))) => {
                     self.dev.ssh_user = Some(crate::dev_ui::SshUserDialog::open(state, vm));

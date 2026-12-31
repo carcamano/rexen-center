@@ -13,7 +13,8 @@
 //!   rectangles, and the cursor shape;
 //! * [`stats`]: what a session measures about itself (updates, bytes,
 //!   intervals), for the console's statistics;
-//! * [`keymap`]: physical keys and their XT scancodes.
+//! * [`keymap`]: physical keys and their XT scancodes;
+//! * [`layout`]: the keys that type a character with a guest's layout.
 //!
 //! It ports the original console's `VNCStream.cs`, `KeyMap.cs` and the
 //! tunnel of `XSVNCScreen.cs`. The ZRLE decoder and zlib reader derive from
@@ -25,6 +26,7 @@ mod decode;
 pub mod error;
 pub mod framebuffer;
 pub mod keymap;
+pub mod layout;
 pub mod protocol;
 pub mod stats;
 #[cfg(any(test, feature = "testing"))]
@@ -35,6 +37,7 @@ pub use client::{Input, Options, Pacing, ServerEvent, ServerInit};
 pub use error::{Result, VncError};
 pub use framebuffer::{Cursor, Framebuffer, Screen, ScreenState};
 pub use keymap::KeyCode;
+pub use layout::{GuestLayout, Stroke};
 pub use protocol::Rect;
 pub use stats::{Snapshot, Stats};
 pub use tunnel::{ConsoleLocation, ConsoleStream};

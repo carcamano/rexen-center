@@ -15,9 +15,9 @@ use xapi::{VmOperations, VmPowerState};
 use xen_core::console::{self, ConsoleEvent, ConsoleHandle, ConsoleStatus, ConsoleTarget};
 use xen_core::consoles::{self, DEFAULT_SSH_USER, SshState};
 use xen_core::{BackendHandle, Command, ConnectionId, ConnectionView, VmAction};
-use xen_vnc::{Cursor, Input, KeyCode};
+use xen_vnc::{Cursor, GuestLayout, Input, KeyCode};
 
-use crate::console_keys::{self, Keyboard, Shortcut};
+use crate::console_keys::{self, Keyboard, LocalKey, Shortcut};
 use crate::i18n::fill;
 use crate::tab_strings::tab_strings;
 use crate::window_frame::WindowFrame;
@@ -88,6 +88,28 @@ pub struct ConsoleView {
     pub statistics: bool,
     /// The statistics' lines and when they were read.
     statistics_text: Option<(std::time::Instant, Vec<String>)>,
+    /// The guest's keyboard layout; none: the same as the local one, keys
+    /// go by position.
+    layout: Option<GuestLayout>,
+    /// Drawn since [`Consoles::release_hidden`] last looked.
+    drawn: bool,
+    /// The session the keys were sent in.
+    session: u64,
+    /// Something to tell the user over the console, and since when.
+    note: Option<(std::time::Instant, &'static str)>,
+}
+
+/// How long a [`ConsoleView`]'s note shows.
+const NOTE_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The name of a guest's keyboard layout.
+pub fn layout_name(layout: Option<GuestLayout>) -> &'static str {
+    let t = tab_strings();
+    match layout {
+        None => t.con_keyboard_same,
+        Some(GuestLayout::Us) => t.con_keyboard_us,
+        Some(GuestLayout::Abnt2) => t.con_keyboard_abnt2,
+    }
 }
 
 /// How often the statistics in the corner are read again.
@@ -160,6 +182,44 @@ impl ConsoleView {
             drawn_pass: None,
             statistics: false,
             statistics_text: None,
+            layout: None,
+            drawn: false,
+            session: 0,
+            note: None,
+        }
+    }
+
+    /// Lets go of every key and mouse button in the guest.
+    fn release_input(&mut self) {
+        for input in self.keyboard.release_all() {
+            self.handle.send(input);
+        }
+        if self.buttons != 0 {
+            self.buttons = 0;
+            if let Some((x, y)) = self.last_pointer {
+                self.handle.send(Input::Pointer { buttons: 0, x, y });
+            }
+        }
+    }
+
+    /// The guest's keyboard layout from now on.
+    fn set_layout(&mut self, layout: Option<GuestLayout>) {
+        if self.layout != layout {
+            self.release_input();
+            self.layout = layout;
+        }
+    }
+
+    /// The line over the console, while there is something to tell.
+    fn status_row(&mut self, ui: &mut Ui) {
+        if let Some((since, note)) = self.note {
+            match NOTE_FOR.checked_sub(since.elapsed()) {
+                Some(left) => {
+                    ui.label(note);
+                    ui.ctx().request_repaint_after(left);
+                }
+                None => self.note = None,
+            }
         }
     }
 
@@ -277,13 +337,22 @@ impl ConsoleView {
     /// Draws the console in `ui`'s remaining space and handles its input.
     pub fn show(&mut self, ui: &mut Ui, scale: bool) -> Requests {
         let mut requests = Requests::default();
-        let available = ui.available_rect_before_wrap();
         let pass = ui.ctx().cumulative_pass_nr();
         if self.drawn_pass == Some(pass) {
-            ui.allocate_rect(available, Sense::hover());
+            ui.allocate_rect(ui.available_rect_before_wrap(), Sense::hover());
             return requests;
         }
         self.drawn_pass = Some(pass);
+        self.drawn = true;
+        let session = self.handle.sessions();
+        if self.session != session {
+            // Another session: the guest saw none of the releases that came
+            // in between.
+            self.session = session;
+            self.release_input();
+        }
+        self.status_row(ui);
+        let available = ui.available_rect_before_wrap();
         // The session asks for updates at its fastest only while drawn.
         self.handle.screen().mark_drawn();
         let ppp = ui.ctx().pixels_per_point();
@@ -343,15 +412,7 @@ impl ConsoleView {
         }
         if self.focused && !focused {
             // Focus lost: let go of every key and button in the guest.
-            for input in self.keyboard.release_all() {
-                self.handle.send(input);
-            }
-            if self.buttons != 0 {
-                self.buttons = 0;
-                if let Some((x, y)) = self.last_pointer {
-                    self.handle.send(Input::Pointer { buttons: 0, x, y });
-                }
-            }
+            self.release_input();
         }
         self.focused = focused;
         // Keyboard zoom (Ctrl +/-) would eat keys meant for the guest.
@@ -371,6 +432,12 @@ impl ConsoleView {
         {
             let (x, y) = framebuffer_point(pos, rect, fb_w, fb_h);
             let buttons = button_mask(ui);
+            if buttons != 0 {
+                // Alt with a click means something to the guest.
+                for input in self.keyboard.send_waiting() {
+                    self.handle.send(input);
+                }
+            }
             if self.last_pointer != Some((x, y)) || self.buttons != buttons {
                 self.handle.send(Input::Pointer { buttons, x, y });
                 self.last_pointer = Some((x, y));
@@ -437,8 +504,69 @@ impl ConsoleView {
     fn keyboard_input(&mut self, ui: &Ui) -> Requests {
         let mut requests = Requests::default();
         let scancodes = self.handle.screen().lock().scancodes;
-        let events = ui.input(|i| i.events.clone());
-        for event in events {
+        let (events, modifiers) = ui.input(|i| (i.events.clone(), i.modifiers));
+        // A layout chosen for a guest that takes scancodes: what is typed
+        // here goes, not where the keys are.
+        let layout = self.layout.filter(|_| scancodes);
+        if layout.is_some() && cfg!(target_os = "macos") {
+            // AppKit composes dead keys (`~`, `é`) only for a text input;
+            // the other systems do it for every window.
+            ui.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Terminal,
+                    rect: ui.max_rect(),
+                    cursor_rect: ui.max_rect(),
+                    should_interrupt_composition: false,
+                });
+            });
+        }
+        let mut events = events.into_iter().peekable();
+        while let Some(event) = events.next() {
+            if let Some(layout) = layout {
+                // egui gives a key and the text it types as two events, one
+                // right after the other.
+                let text;
+                let (key, pressed, modifiers, typed) = match &event {
+                    Event::Key {
+                        key,
+                        physical_key,
+                        pressed,
+                        modifiers,
+                        ..
+                    } => {
+                        text = events.next_if(|e| *pressed && matches!(e, Event::Text(_)));
+                        let typed = match &text {
+                            Some(Event::Text(t)) => Some(t),
+                            _ => None,
+                        };
+                        (Some((*key, *physical_key)), *pressed, *modifiers, typed)
+                    }
+                    Event::Text(t) => (None, true, modifiers, Some(t)),
+                    Event::Ime(egui::ImeEvent::Commit(t)) => {
+                        (None, true, egui::Modifiers::NONE, Some(t))
+                    }
+                    _ => (None, false, modifiers, None),
+                };
+                if key.is_some() || typed.is_some() {
+                    let local = LocalKey {
+                        key,
+                        pressed,
+                        modifiers,
+                        text: typed.map(String::as_str),
+                    };
+                    let mac = cfg!(target_os = "macos");
+                    let result = self.keyboard.key_for_layout(layout, local, mac);
+                    for input in result.inputs {
+                        self.handle.send(input);
+                    }
+                    if result.cannot_type {
+                        let note = tab_strings().con_cannot_type;
+                        self.note = Some((std::time::Instant::now(), note));
+                    }
+                    self.shortcut(ui, result.shortcut, &mut requests);
+                    continue;
+                }
+            }
             match event {
                 Event::Key {
                     key,
@@ -457,16 +585,10 @@ impl ConsoleView {
                     for input in inputs {
                         self.handle.send(input);
                     }
-                    match shortcut {
-                        Some(Shortcut::CtrlAltDel) => self.handle.send_ctrl_alt_del(),
-                        Some(Shortcut::Fullscreen) => requests.fullscreen = true,
-                        Some(Shortcut::Dock) => requests.dock = true,
-                        Some(Shortcut::Release) => {
-                            ui.ctx().memory_mut(|m| m.surrender_focus(self.id));
-                        }
-                        None => {}
-                    }
+                    self.shortcut(ui, shortcut, &mut requests);
                 }
+                // The window went to the back: the releases go elsewhere.
+                Event::WindowFocused(false) => self.release_input(),
                 Event::Text(text) if !scancodes => {
                     for c in text.chars() {
                         let keysym = console_keys::char_keysym(c);
@@ -492,6 +614,18 @@ impl ConsoleView {
             }
         }
         requests
+    }
+
+    fn shortcut(&self, ui: &Ui, shortcut: Option<Shortcut>, requests: &mut Requests) {
+        match shortcut {
+            Some(Shortcut::CtrlAltDel) => self.handle.send_ctrl_alt_del(),
+            Some(Shortcut::Fullscreen) => requests.fullscreen = true,
+            Some(Shortcut::Dock) => requests.dock = true,
+            Some(Shortcut::Release) => {
+                ui.ctx().memory_mut(|m| m.surrender_focus(self.id));
+            }
+            None => {}
+        }
     }
 
     fn tap(&mut self, code: KeyCode) {
@@ -551,6 +685,34 @@ pub enum TabAction {
     Terminal(String),
     /// Open In > SSH User.
     SshUser,
+    /// The guest's keyboard layout (none: the same as the local one).
+    Keyboard(Option<GuestLayout>),
+}
+
+/// The choice of the guest's keyboard layout. `scancodes`: the console
+/// takes them; the others follow the local layout by themselves.
+fn keyboard_menu(ui: &mut Ui, layout: Option<GuestLayout>, scancodes: bool) -> Option<TabAction> {
+    let t = tab_strings();
+    let mut action = None;
+    let text = match layout {
+        None => t.con_keyboard.to_owned(),
+        Some(_) => fill(t.con_keyboard_chosen, &[("layout", layout_name(layout))]),
+    };
+    let button = ui
+        .add_enabled_ui(scancodes, |ui| crate::controls::pull_down_button(ui, text))
+        .inner
+        .on_hover_text(t.con_keyboard_hint)
+        .on_disabled_hover_text(t.con_keyboard_keysyms);
+    crate::controls::menu_popup(&button).show(|ui| {
+        let layouts = GuestLayout::ALL.iter().copied().map(Some);
+        for choice in std::iter::once(None).chain(layouts) {
+            if ui.radio(layout == choice, layout_name(choice)).clicked() {
+                action = Some(TabAction::Keyboard(choice));
+                ui.close();
+            }
+        }
+    });
+    action
 }
 
 /// The menu next to Undock: the other places to have this console in.
@@ -608,6 +770,24 @@ impl Consoles {
         self.statistics = on;
         for view in self.views.values_mut() {
             view.statistics = on;
+        }
+    }
+
+    /// Gives every console its guest's keyboard layout.
+    pub fn set_layouts(&mut self, layout: impl Fn(&ConsoleKey) -> Option<GuestLayout>) {
+        for (key, view) in &mut self.views {
+            view.set_layout(layout(key));
+        }
+    }
+
+    /// Lets go of the keys held in consoles that are open but were not
+    /// drawn in the last frame (another tab is shown): their releases
+    /// would not be seen.
+    pub fn release_hidden(&mut self) {
+        for view in self.views.values_mut() {
+            if !std::mem::take(&mut view.drawn) {
+                view.release_input();
+            }
         }
     }
 
@@ -680,6 +860,7 @@ impl Consoles {
         let undocked = self.is_undocked(key);
         let scale = self.scale;
         let view = self.open(backend, key);
+        let layout = view.layout;
         let status = view.handle.status();
         let connected = matches!(status, ConsoleStatus::Connected { .. });
         let mut requests = Requests::default();
@@ -741,8 +922,16 @@ impl Consoles {
         // right end. The console's state is not on this row: with the
         // controls at the right a long line ran under them.
         ui.horizontal(|ui| {
-            if let ConsoleTarget::Host(_) = &key.1 {
-                ui.label(RichText::new(fill(t.con_host, &[("name", title)])).strong());
+            match &key.1 {
+                ConsoleTarget::Host(_) => {
+                    ui.label(RichText::new(fill(t.con_host, &[("name", title)])).strong());
+                }
+                ConsoleTarget::Vm(_) => {
+                    let keysyms = status == ConsoleStatus::Connected { scancodes: false };
+                    if let Some(chosen) = keyboard_menu(ui, layout, !keysyms) {
+                        action = Some(chosen);
+                    }
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(t.con_fullscreen).clicked() {

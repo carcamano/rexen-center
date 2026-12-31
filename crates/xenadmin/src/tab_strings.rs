@@ -58,6 +58,15 @@ string_table! {
     con_system_terminal = "System Terminal (SSH)",
     /// `{user}`: the login name
     con_ssh_user = "SSH User: {user}...",
+    con_keyboard = "Guest Keyboard",
+    /// The same button when a layout is chosen: `{layout}`, its name
+    con_keyboard_chosen = "Guest Keyboard: {layout}",
+    con_keyboard_same = "Same as Mine",
+    con_keyboard_us = "US",
+    con_keyboard_abnt2 = "Portuguese (Brazil, ABNT2)",
+    con_keyboard_hint = "The keyboard layout set inside the guest. Choose it when it is not yours: the characters you type are then sent with the keys that type them there.",
+    con_keyboard_keysyms = "This console already follows your keyboard's layout.",
+    con_cannot_type = "The guest's keyboard layout cannot type that character.",
     /// `{updates}`, `{kilobytes}`: per second
     con_stats_rate = "{updates} updates/s, {kilobytes} kB/s",
     /// `{median}`, `{p95}`: milliseconds between updates
