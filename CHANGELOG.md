@@ -5,6 +5,12 @@ All notable changes to ReXen Center. Versions follow the workspace version in
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-31
+
+A console that types your clipboard into the guest, follows the guest's
+keyboard layout and opens the system's terminal; and a VM's vCPUs changed
+from the window or over MCP, also while it runs.
+
 - **Console: paste as keystrokes, guest keyboard layout, and the system's
   terminal** (for [#30](https://github.com/carcamano/rexen-center/issues/30),
   reported and proposed by [@FnnDK](https://github.com/FnnDK)):
@@ -24,7 +30,9 @@ All notable changes to ReXen Center. Versions follow the workspace version in
     held an image.
   - Fixed: keys held while the window lost the focus, or while another tab
     was opened, stayed pressed in the guest.
-- **Change a VM's vCPUs, also while it runs**: the VM Properties have a
+- **Change a VM's vCPUs, also while it runs**
+  ([#28](https://github.com/carcamano/rexen-center/pull/28), by
+  [@Bigous](https://github.com/Bigous)): the VM Properties have a
   **CPU** page, and the MCP server a `vm_set_vcpus` tool (group `config`).
   A running VM gains vCPUs without a restart, up to its maximum, when the
   server offers it for that guest; a halted VM also changes its maximum
