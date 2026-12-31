@@ -7,14 +7,16 @@
 //! first IPv4 one (else the first) of the VM's attached interfaces in
 //! device order (installer networks skipped), as the guest agent reports
 //! them (`VM.IPAddressForSSH`); a server's console uses its management
-//! interfaces. The user is `root` (the original used the logged-in AD
-//! subject's name when there was one).
+//! interfaces. The user is `root` unless one is chosen for the VM (the
+//! original used the logged-in AD subject's name when there was one).
 //!
 //! The program comes from Options > External Tools ([`SshConsole`]): the
 //! platform's terminal running OpenSSH (this console's default, new),
 //! PuTTY (`putty <address>`) or an OpenSSH binary (`ssh user@<address>`),
-//! as the original's two choices. [`ssh_command`] builds the command
-//! line; [`CommandLine::launch`] starts it without waiting.
+//! as the original's two choices. The terminal is the one set in Options
+//! or, on Linux, the first of [`TERMINALS`] found. [`ssh_command`] builds
+//! the command line, always as separate arguments;
+//! [`CommandLine::launch`] starts it without waiting.
 //!
 //! **Remote Desktop**: the guest agent's `feature-ts`, `feature-ts2` and
 //! `data-ts` say whether Remote Desktop is usable or can be turned on
@@ -122,7 +124,8 @@ fn first_ipv4_else_first(ips: Vec<String>) -> Option<String> {
         .cloned()
 }
 
-/// `VM.IPAddressForSSH` of a guest.
+/// `VM.IPAddressForSSH` of a guest. The guest writes these values, and the
+/// address goes on a command line: only a real IP address is taken.
 pub fn vm_ssh_address(model: &ConnectionModel, vm: &VmRecord) -> Option<String> {
     let gm = model.get(&vm.guest_metrics)?;
     if vm.is_a_template {
@@ -148,7 +151,11 @@ pub fn vm_ssh_address(model: &ConnectionModel, vm: &VmRecord) -> Option<String> 
         if installer {
             continue;
         }
-        ips.extend(find_ip_addresses(&gm.networks, &vif.device));
+        ips.extend(
+            find_ip_addresses(&gm.networks, &vif.device)
+                .into_iter()
+                .filter(|ip| ip.parse::<IpAddr>().is_ok()),
+        );
     }
     first_ipv4_else_first(ips)
 }
@@ -189,16 +196,39 @@ pub struct SshState {
     pub visible: bool,
     /// It can be pressed: the address to connect to.
     pub address: Option<String>,
+    /// Why there is no address to connect to.
+    pub unavailable: Option<SshUnavailable>,
+}
+
+/// Why a console offers no SSH.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshUnavailable {
+    /// The guest is Windows, as far as its agent and platform say.
+    Windows,
+    /// The VM does not run.
+    NotRunning,
+    /// The guest's agent reports no address.
+    NoGuestAddress,
+    /// The server is not live.
+    HostDown,
+    /// The server's management interfaces have no address.
+    NoHostAddress,
 }
 
 /// SSH for a VM's console (`UpdateOpenSSHConsoleButtonState`).
 pub fn vm_ssh(model: &ConnectionModel, vm: &VmRecord) -> SshState {
     let supported = !vm_is_windows(model, vm);
+    let address = if !supported {
+        Err(SshUnavailable::Windows)
+    } else if vm.power_state != VmPowerState::Running {
+        Err(SshUnavailable::NotRunning)
+    } else {
+        vm_ssh_address(model, vm).ok_or(SshUnavailable::NoGuestAddress)
+    };
     SshState {
         visible: supported && vm.power_state != VmPowerState::Halted,
-        address: (supported && vm.power_state == VmPowerState::Running)
-            .then(|| vm_ssh_address(model, vm))
-            .flatten(),
+        unavailable: address.as_ref().err().copied(),
+        address: address.ok(),
     }
 }
 
@@ -207,9 +237,15 @@ pub fn host_ssh(model: &ConnectionModel, host: &Ref<Host>) -> SshState {
     let live = model
         .get(host)
         .is_some_and(|h| objects::host_is_live(model, h));
+    let address = if live {
+        host_ssh_address(model, host).ok_or(SshUnavailable::NoHostAddress)
+    } else {
+        Err(SshUnavailable::HostDown)
+    };
     SshState {
         visible: live,
-        address: live.then(|| host_ssh_address(model, host)).flatten(),
+        unavailable: address.as_ref().err().copied(),
+        address: address.ok(),
     }
 }
 
@@ -424,6 +460,84 @@ pub enum SshError {
     NotConfigured,
     /// "The file associated with your external SSH console doesn't exist."
     Missing(String),
+    /// None of [`TERMINALS`] is installed.
+    NoTerminal,
+    /// The terminal set in Options is not found (its program, or the whole
+    /// command when a quote is not closed).
+    TerminalMissing(String),
+    /// The user name is not one [`valid_ssh_user`] accepts.
+    BadUser(String),
+}
+
+/// The user of the SSH console when none is chosen.
+pub const DEFAULT_SSH_USER: &str = "root";
+
+/// Linux terminals, in the order they are tried, with the arguments that
+/// come before a command given as separate arguments. Debian's alternative
+/// comes first, as before the others were known; then the freedesktop
+/// proposal, which starts the user's preferred terminal.
+pub const TERMINALS: &[(&str, &[&str])] = &[
+    ("x-terminal-emulator", &["-e"]),
+    ("xdg-terminal-exec", &[]),
+    ("ptyxis", &["--"]),
+    ("kgx", &["--"]),
+    ("gnome-terminal", &["--"]),
+    ("konsole", &["-e"]),
+    // Their `-e` takes the command as one string, for a shell's rules.
+    ("xfce4-terminal", &["-x"]),
+    ("mate-terminal", &["-x"]),
+    ("alacritty", &["-e"]),
+    ("kitty", &[]),
+    ("wezterm", &["start", "--"]),
+    ("foot", &[]),
+    ("xterm", &["-e"]),
+];
+
+/// Whether `user` is a login name to give to `ssh`: letters, digits, `.`,
+/// `_` and `-`, starting with a letter, a digit or `_`. So it is never
+/// taken for an option, and means nothing to a shell or in a URL.
+pub fn valid_ssh_user(user: &str) -> bool {
+    user.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Splits a command typed in Options into the program and its arguments:
+/// at spaces, except inside single or double quotes. Nothing else is
+/// special (a backslash is part of a Windows path). `None` when a quote is
+/// not closed.
+fn split_command(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.get_or_insert_default().push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
+/// Whether `program` can be started: a path to a file, or a name found in
+/// `PATH`.
+pub fn program_exists(program: &Path) -> bool {
+    if program.components().count() > 1 {
+        return program.exists();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| {
+        let file = dir.join(program);
+        file.is_file() || (cfg!(windows) && file.with_extension("exe").is_file())
+    })
 }
 
 /// `user@address`, bracketing an IPv6 address for a URL.
@@ -437,16 +551,24 @@ fn ssh_target(user: &str, address: &str, url: bool) -> String {
 }
 
 /// The SSH console's command line for `user` at `address`
-/// (`buttonSSH_Click`): PuTTY gets the address alone, OpenSSH
-/// `user@address`; the system choice opens the platform's terminal with
-/// `ssh`. `exists` checks a configured program's path.
+/// (`buttonSSH_Click`): PuTTY gets the address alone (and asks for the
+/// user, unless one is chosen), OpenSSH `user@address`; the system choice
+/// opens the terminal with `ssh`. `user` is the one chosen, if any.
+/// `exists` checks a program ([`program_exists`]).
 pub fn ssh_command(
     tools: &ExternalTools,
     platform: Platform,
-    user: &str,
+    user: Option<&str>,
     address: &str,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<CommandLine, SshError> {
+    if let Some(user) = user
+        && !valid_ssh_user(user)
+    {
+        return Err(SshError::BadUser(user.to_owned()));
+    }
+    let chosen = user;
+    let user = user.unwrap_or(DEFAULT_SSH_USER);
     let configured = |path: &str| -> Result<String, SshError> {
         let path = path.trim();
         if path.is_empty() {
@@ -458,31 +580,47 @@ pub fn ssh_command(
         Ok(path.to_owned())
     };
     let bare = address.trim_matches(['[', ']']);
+    let target = ssh_target(user, address, false);
+    let ssh = if platform == Platform::Windows {
+        "ssh.exe"
+    } else {
+        "ssh"
+    };
     Ok(match tools.ssh_console {
-        SshConsole::Putty => CommandLine::new(&configured(&tools.putty_location)?, &[bare]),
-        SshConsole::OpenSsh => CommandLine::new(
-            &configured(&tools.openssh_location)?,
-            &[&ssh_target(user, address, false)],
-        ),
+        SshConsole::Putty => {
+            let program = configured(&tools.putty_location)?;
+            match chosen {
+                Some(user) => CommandLine::new(&program, &["-l", user, bare]),
+                None => CommandLine::new(&program, &[bare]),
+            }
+        }
+        SshConsole::OpenSsh => CommandLine::new(&configured(&tools.openssh_location)?, &[&target]),
+        SshConsole::System if !tools.terminal_command.trim().is_empty() => {
+            let missing = |program: &str| SshError::TerminalMissing(program.to_owned());
+            let words = split_command(&tools.terminal_command)
+                .ok_or_else(|| missing(tools.terminal_command.trim()))?;
+            let (program, args) = words.split_first().ok_or(SshError::NoTerminal)?;
+            if !exists(Path::new(program)) {
+                return Err(missing(program));
+            }
+            let mut command = CommandLine::new(program, &[]);
+            command.args.extend_from_slice(args);
+            command.args.extend([ssh.to_owned(), target]);
+            command
+        }
         SshConsole::System => match platform {
             Platform::MacOs => CommandLine::new(
                 "open",
                 &[&format!("ssh://{}", ssh_target(user, address, true))],
             ),
-            Platform::Windows => CommandLine::new(
-                "cmd.exe",
-                &[
-                    "/c",
-                    "start",
-                    "",
-                    "ssh.exe",
-                    &ssh_target(user, address, false),
-                ],
-            ),
-            Platform::Linux => CommandLine::new(
-                "x-terminal-emulator",
-                &["-e", "ssh", &ssh_target(user, address, false)],
-            ),
+            Platform::Windows => CommandLine::new("cmd.exe", &["/c", "start", "", ssh, &target]),
+            Platform::Linux => {
+                let (program, args) = TERMINALS
+                    .iter()
+                    .find(|(program, _)| exists(Path::new(program)))
+                    .ok_or(SshError::NoTerminal)?;
+                CommandLine::new(program, &[*args, &[ssh, &target]].concat())
+            }
         },
     })
 }
@@ -526,7 +664,7 @@ mod tests {
             ssh_console: kind,
             putty_location: "/opt/putty/putty".into(),
             openssh_location: "/usr/bin/ssh".into(),
-            rdp_client: String::new(),
+            ..ExternalTools::default()
         }
     }
 
@@ -536,7 +674,7 @@ mod tests {
         let c = ssh_command(
             &tools(SshConsole::System),
             Platform::MacOs,
-            "root",
+            None,
             "10.0.0.5",
             yes,
         )
@@ -545,7 +683,7 @@ mod tests {
         let c = ssh_command(
             &tools(SshConsole::System),
             Platform::MacOs,
-            "root",
+            None,
             "fe80::1",
             yes,
         )
@@ -554,7 +692,7 @@ mod tests {
         let c = ssh_command(
             &tools(SshConsole::System),
             Platform::Linux,
-            "root",
+            None,
             "10.0.0.5",
             yes,
         )
@@ -563,7 +701,7 @@ mod tests {
         let c = ssh_command(
             &tools(SshConsole::System),
             Platform::Windows,
-            "root",
+            None,
             "10.0.0.5",
             yes,
         )
@@ -572,7 +710,7 @@ mod tests {
         let c = ssh_command(
             &tools(SshConsole::Putty),
             Platform::Windows,
-            "root",
+            None,
             "10.0.0.5",
             yes,
         )
@@ -581,7 +719,7 @@ mod tests {
         let c = ssh_command(
             &tools(SshConsole::OpenSsh),
             Platform::Linux,
-            "root",
+            None,
             "10.0.0.5",
             yes,
         )
@@ -590,19 +728,148 @@ mod tests {
         let mut t = tools(SshConsole::Putty);
         t.putty_location.clear();
         assert_eq!(
-            ssh_command(&t, Platform::Linux, "root", "10.0.0.5", yes),
+            ssh_command(&t, Platform::Linux, None, "10.0.0.5", yes),
             Err(SshError::NotConfigured)
         );
         assert_eq!(
             ssh_command(
                 &tools(SshConsole::OpenSsh),
                 Platform::Linux,
-                "root",
+                None,
                 "1.2.3.4",
                 |_| false
             ),
             Err(SshError::Missing("/usr/bin/ssh".into()))
         );
+    }
+
+    /// The command of the system's terminal on Linux with only `installed`.
+    fn linux(installed: &[&str], command: &str) -> Result<CommandLine, SshError> {
+        let mut t = tools(SshConsole::System);
+        t.terminal_command = command.into();
+        ssh_command(&t, Platform::Linux, None, "10.0.0.5", |p| {
+            installed.iter().any(|i| Path::new(i) == p)
+        })
+    }
+
+    #[test]
+    fn linux_takes_the_first_terminal_it_finds() {
+        for (installed, wanted) in [
+            // Debian's alternative first, as when it was the only one.
+            (
+                &["xterm", "konsole", "x-terminal-emulator"][..],
+                "x-terminal-emulator -e ssh root@10.0.0.5",
+            ),
+            (
+                &["xterm", "xdg-terminal-exec"],
+                "xdg-terminal-exec ssh root@10.0.0.5",
+            ),
+            (&["kgx"], "kgx -- ssh root@10.0.0.5"),
+            (&["xfce4-terminal"], "xfce4-terminal -x ssh root@10.0.0.5"),
+            (&["wezterm"], "wezterm start -- ssh root@10.0.0.5"),
+            (&["foot"], "foot ssh root@10.0.0.5"),
+        ] {
+            assert_eq!(linux(installed, "").unwrap().to_string(), wanted);
+        }
+        for (program, _) in TERMINALS {
+            let c = linux(&[program], "").unwrap();
+            assert_eq!(c.args[c.args.len() - 2..], ["ssh", "root@10.0.0.5"]);
+        }
+        assert_eq!(linux(&[], ""), Err(SshError::NoTerminal));
+    }
+
+    #[test]
+    fn the_terminal_set_in_options_wins() {
+        let c = linux(&["kitty", "x-terminal-emulator"], " kitty --title 'my vm' ").unwrap();
+        assert_eq!(c.program, "kitty");
+        assert_eq!(c.args, ["--title", "my vm", "ssh", "root@10.0.0.5"]);
+        // Nothing is expanded: these are plain arguments.
+        let c = linux(&["kitty"], "kitty $(id) ; `id`").unwrap();
+        assert_eq!(
+            c.args,
+            ["$(id)", ";", "`id`", "ssh", "root@10.0.0.5"].map(str::to_owned)
+        );
+        assert_eq!(
+            linux(&["xterm"], "kitty --hold"),
+            Err(SshError::TerminalMissing("kitty".into()))
+        );
+        assert_eq!(
+            linux(&["kitty"], "kitty 'my vm"),
+            Err(SshError::TerminalMissing("kitty 'my vm".into()))
+        );
+        // The other systems take one too.
+        let mut t = tools(SshConsole::System);
+        t.terminal_command = r#""C:\Program Files\wt.exe" -w 0"#.into();
+        let c = ssh_command(&t, Platform::Windows, None, "10.0.0.5", |_| true).unwrap();
+        assert_eq!(c.program, r"C:\Program Files\wt.exe");
+        assert_eq!(c.args, ["-w", "0", "ssh.exe", "root@10.0.0.5"]);
+    }
+
+    #[test]
+    fn the_ssh_user_is_a_plain_login_name() {
+        for ok in ["root", "debian", "j.doe", "_apt", "ec2-user", "0day"] {
+            assert!(valid_ssh_user(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "-oProxyCommand=id",
+            "-l",
+            ".hidden",
+            "a b",
+            "a;id",
+            "$(id)",
+            "a@b",
+            "a/b",
+            "a\nb",
+            "a&b",
+            "a%b",
+            "joão",
+        ] {
+            assert!(!valid_ssh_user(bad), "{bad:?}");
+            for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+                for kind in [SshConsole::System, SshConsole::Putty, SshConsole::OpenSsh] {
+                    assert_eq!(
+                        ssh_command(&tools(kind), platform, Some(bad), "10.0.0.5", |_| true),
+                        Err(SshError::BadUser(bad.to_owned()))
+                    );
+                }
+            }
+        }
+        let with = |kind, platform| {
+            ssh_command(&tools(kind), platform, Some("debian"), "10.0.0.5", |_| true)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            with(SshConsole::System, Platform::MacOs),
+            "open ssh://debian@10.0.0.5"
+        );
+        assert_eq!(
+            with(SshConsole::System, Platform::Linux),
+            "x-terminal-emulator -e ssh debian@10.0.0.5"
+        );
+        assert_eq!(
+            with(SshConsole::System, Platform::Windows),
+            "cmd.exe /c start '' ssh.exe debian@10.0.0.5"
+        );
+        assert_eq!(
+            with(SshConsole::OpenSsh, Platform::Linux),
+            "/usr/bin/ssh debian@10.0.0.5"
+        );
+        assert_eq!(
+            with(SshConsole::Putty, Platform::Windows),
+            "/opt/putty/putty -l debian 10.0.0.5"
+        );
+    }
+
+    #[test]
+    fn programs_are_found_by_path_or_in_path() {
+        let me = std::env::current_exe().unwrap();
+        assert!(program_exists(&me));
+        assert!(!program_exists(Path::new("/nonexistent/terminal")));
+        assert!(!program_exists(Path::new("no-such-terminal-anywhere")));
+        #[cfg(unix)]
+        assert!(program_exists(Path::new("sh")));
     }
 
     #[test]
@@ -660,7 +927,7 @@ mod tests {
             rdp_client: "/usr/bin/true".into(),
             ..ExternalTools::default()
         };
-        let ssh = ssh_command(&tools, Platform::current(), "root", "127.0.0.1", |p| {
+        let ssh = ssh_command(&tools, Platform::current(), None, "127.0.0.1", |p| {
             p.exists()
         })
         .unwrap();

@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use xen_vnc::KeyCode;
+use xen_vnc::{GuestLayout, KeyCode, Stroke};
 
 /// atkbd's set-1 scancode for a Linux keycode (the keys these layouts use).
 fn scancode_of_linux_keycode(keycode: u32) -> u32 {
@@ -164,6 +164,23 @@ fn every_us_and_abnt2_key_position_sends_the_scancode_the_guest_layout_expects()
     assert_eq!(KeyCode::AltRight.scancode(), 0x80 | 0x38);
 }
 
+/// What the kernel's console makes of a dead key and the next symbol: the
+/// Latin-1 letters of kbd's `compose.latin1`, and with Space the accent it
+/// keeps for the dead key (`handle_diacr`: `'` and `"` for the acute and
+/// the diaeresis).
+fn compose(dead: &str, symbol: &str) -> Option<char> {
+    let (bases, letters) = match dead {
+        "dead_acute" => (" aeiouyAEIOUY", "'áéíóúýÁÉÍÓÚÝ"),
+        "dead_grave" => (" aeiouAEIOU", "`àèìòùÀÈÌÒÙ"),
+        "dead_circumflex" => (" aeiouAEIOU", "^âêîôûÂÊÎÔÛ"),
+        "dead_tilde" => (" anoANO", "~ãñõÃÑÕ"),
+        "dead_diaeresis" => (" aeiouyAEIOU", "\"äëïöüÿÄËÏÖÜ"),
+        other => panic!("{other}"),
+    };
+    let at = bases.chars().position(|b| b.to_string() == symbol)?;
+    letters.chars().nth(at)
+}
+
 /// A guest with a console keymap: turns key events (scancodes) into text,
 /// with Shift, AltGr and dead keys.
 struct Guest {
@@ -206,12 +223,9 @@ impl Guest {
                 }
                 let composed = match (self.dead.take(), sym) {
                     (None, s) => s.to_owned(),
-                    (Some("dead_acute"), "a") => "á".into(),
-                    (Some("dead_acute"), "e") => "é".into(),
-                    (Some("dead_tilde"), "a") => "ã".into(),
-                    (Some("dead_tilde"), "o") => "õ".into(),
-                    (Some("dead_circumflex"), "e") => "ê".into(),
-                    (Some(d), s) => panic!("no composition {d} + {s}"),
+                    (Some(d), s) => compose(d, s)
+                        .unwrap_or_else(|| panic!("no composition {d} + {s}"))
+                        .to_string(),
                 };
                 self.text.push_str(&composed);
             }
@@ -295,4 +309,98 @@ fn a_us_keyboard_types_into_a_us_guest() {
         let sym = if shift { entry.3 } else { entry.2 };
         assert_eq!(sym, c.to_string());
     }
+}
+
+/// The `(scancode, down)` events of `strokes`, modifiers around each key.
+fn events(strokes: &[Stroke]) -> Vec<(u32, bool)> {
+    let mut out = Vec::new();
+    for s in strokes {
+        let modifiers = [(s.shift, KeyCode::ShiftLeft), (s.altgr, KeyCode::AltRight)];
+        let used = || modifiers.iter().filter(|(on, _)| *on);
+        out.extend(used().map(|(_, m)| (m.scancode(), true)));
+        out.push((s.key.scancode(), true));
+        out.push((s.key.scancode(), false));
+        out.extend(used().map(|(_, m)| (m.scancode(), false)));
+    }
+    out
+}
+
+/// What a guest with the reference `table` shows when `layout` types `c`.
+fn typed(layout: GuestLayout, table: &[Entry], c: char) -> Option<String> {
+    let mut guest = Guest::new(table);
+    for (scancode, down) in events(&layout.strokes(c)?) {
+        guest.key(scancode, down);
+    }
+    assert!(
+        !guest.shift && !guest.altgr && guest.dead.is_none(),
+        "{c:?}"
+    );
+    Some(guest.text)
+}
+
+/// Every character on the reference layouts' key caps, and every letter
+/// their dead keys compose, comes out as itself.
+#[test]
+fn a_guest_layout_types_every_character_the_reference_has() {
+    for (layout, table) in [(GuestLayout::Us, US), (GuestLayout::Abnt2, ABNT2)] {
+        for &(code, _, plain, shift, altgr) in table {
+            for symbol in [plain, shift, altgr] {
+                if symbol.is_empty() || symbol.starts_with("dead_") {
+                    continue;
+                }
+                let c = symbol.chars().next().unwrap();
+                assert_eq!(
+                    typed(layout, table, c).as_deref(),
+                    Some(symbol),
+                    "{layout:?} {code}"
+                );
+            }
+        }
+        for c in ' '..='~' {
+            assert_eq!(typed(layout, table, c), Some(c.to_string()), "{layout:?}");
+        }
+    }
+    let accented = "áéíóúýÁÉÍÓÚÝàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛãñõÃÑÕäëïöüÿÄËÏÖÜ`^~";
+    for c in accented.chars() {
+        let strokes = GuestLayout::Abnt2.strokes(c).unwrap();
+        assert_eq!(strokes.len(), 2, "{c:?} takes a dead key");
+        assert_eq!(
+            typed(GuestLayout::Abnt2, ABNT2, c),
+            Some(c.to_string()),
+            "{c:?}"
+        );
+    }
+}
+
+/// The table of issue 30: what a US keyboard's key types in an ABNT2 guest
+/// by its position, and the character it types once the layout is chosen.
+#[test]
+fn the_us_keys_that_went_wrong_in_an_abnt2_guest() {
+    for (us, by_position) in [(';', "ç"), ('/', ";"), ('[', "dead_acute"), (']', "[")] {
+        let (key, _) = KeyCode::for_us_char(us).unwrap();
+        let entry = ABNT2.iter().find(|e| e.0 == key.name()).unwrap();
+        assert_eq!(entry.2, by_position);
+        assert_eq!(typed(GuestLayout::Abnt2, ABNT2, us), Some(us.to_string()));
+    }
+}
+
+#[test]
+fn what_a_layout_cannot_type_is_none() {
+    for layout in GuestLayout::ALL {
+        // No key, a combining accent (not a dead key), control characters,
+        // and the two accents Linux and Windows guests disagree about.
+        for c in [
+            '€', '😀', '\u{301}', '\u{303}', '\u{1b}', '\u{7f}', '\0', '´', '¨',
+        ] {
+            assert_eq!(layout.strokes(c), None, "{layout:?} {c:?}");
+        }
+        assert_eq!(layout.stroke('\n').unwrap().key, KeyCode::Enter);
+        assert_eq!(layout.stroke('\t').unwrap().key, KeyCode::Tab);
+        assert_eq!(GuestLayout::from_tag(layout.tag()), Some(*layout));
+    }
+    assert_eq!(GuestLayout::Us.strokes('ç'), None);
+    assert_eq!(GuestLayout::Us.strokes('á'), None);
+    assert_eq!(GuestLayout::Abnt2.stroke('~'), None, "a dead key there");
+    assert_eq!(GuestLayout::from_tag(""), None);
+    assert_eq!(GuestLayout::from_tag("de"), None);
 }

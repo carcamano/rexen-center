@@ -524,6 +524,15 @@ impl XenAdminApp {
             .set_statistics(state.settings.preferences.console_statistics);
         self.consoles
             .retain(selected.as_ref(), |c| state.connection(c).is_some());
+        self.consoles.release_hidden();
+        self.consoles.set_layouts(|(c, target)| {
+            let ConsoleTarget::Vm(r) = target else {
+                return None;
+            };
+            let vm = state.connection(*c)?.model.get(r)?;
+            let chosen = state.settings.preferences.vm_console(&vm.uuid);
+            xen_vnc::GuestLayout::from_tag(&chosen.keyboard)
+        });
         self.console_on_start.append(&mut self.ops.started);
         let running = |c: ConnectionId, r: &Ref<Vm>| {
             state
@@ -2338,31 +2347,6 @@ impl XenAdminApp {
             return;
         }
         if self.tab == Tab::Console {
-            let external = ui
-                .horizontal(|ui| {
-                    let r = match subject {
-                        Subject::Vm(_, vm) => {
-                            crate::dev_ui::console_buttons(ui, conn, Some(vm), None)
-                        }
-                        Subject::Host(r, _) => {
-                            crate::dev_ui::console_buttons(ui, conn, None, Some(r))
-                        }
-                        _ => None,
-                    };
-                    if let Some(note) = &self.dev.console_note {
-                        ui.label(RichText::new(note).weak());
-                    }
-                    r
-                })
-                .inner;
-            if let Some(request) = external {
-                let vm = match subject {
-                    Subject::Vm(r, _) => Some(r),
-                    _ => None,
-                };
-                self.dev
-                    .console_request(state, conn, vm, request, &mut self.ops, &self.backend);
-            }
             let (key, title) = match subject {
                 Subject::Vm(r, vm) => (
                     (conn.id, ConsoleTarget::Vm(r.clone())),
@@ -2374,15 +2358,71 @@ impl XenAdminApp {
                 ),
                 _ => return,
             };
-            if let Some(TabAction::Vm(action)) =
-                self.consoles.tab(ui, &self.backend, conn, &key, &title)
-                && let ConsoleTarget::Vm(vm) = &key.1
-            {
-                let request = xen_core::ActionRequest::Vm {
-                    vm: vm.clone(),
-                    action,
+            let (external, keyboard) = ui
+                .horizontal_wrapped(|ui| {
+                    let r = match subject {
+                        Subject::Vm(_, vm) => {
+                            crate::dev_ui::console_buttons(ui, conn, Some(vm), None)
+                        }
+                        Subject::Host(r, _) => {
+                            crate::dev_ui::console_buttons(ui, conn, None, Some(r))
+                        }
+                        _ => None,
+                    };
+                    let keyboard = self.consoles.keyboard_buttons(ui, &self.backend, &key);
+                    if let Some(note) = &self.dev.console_note {
+                        ui.label(RichText::new(note).weak());
+                    }
+                    (r, keyboard)
+                })
+                .inner;
+            if let Some(request) = external {
+                let vm = match subject {
+                    Subject::Vm(r, _) => Some(r),
+                    _ => None,
                 };
-                self.ops.request(conn, request, &self.backend);
+                self.dev
+                    .console_request(state, conn, vm, request, &mut self.ops, &self.backend);
+            }
+            let vm = match subject {
+                Subject::Vm(r, vm) => Some((r, vm)),
+                _ => None,
+            };
+            let chosen = vm
+                .map(|(_, vm)| state.settings.preferences.vm_console(&vm.uuid))
+                .unwrap_or_default();
+            let action = self
+                .consoles
+                .tab(ui, &self.backend, conn, &key, &title, &chosen.ssh_user);
+            match (action.or(keyboard), vm) {
+                (Some(TabAction::Vm(action)), Some((r, _))) => {
+                    let request = xen_core::ActionRequest::Vm {
+                        vm: r.clone(),
+                        action,
+                    };
+                    self.ops.request(conn, request, &self.backend);
+                }
+                (Some(TabAction::Terminal(address)), vm) => {
+                    let request = crate::dev_ui::ConsoleRequest::Ssh(address);
+                    self.dev.console_request(
+                        state,
+                        conn,
+                        vm.map(|(r, _)| r),
+                        request,
+                        &mut self.ops,
+                        &self.backend,
+                    );
+                }
+                (Some(TabAction::Keyboard(layout)), Some((_, vm))) => {
+                    let mut preferences = state.settings.preferences.clone();
+                    let tag = layout.map(xen_vnc::GuestLayout::tag).unwrap_or_default();
+                    preferences.change_vm_console(&vm.uuid, |c| c.keyboard = tag.to_owned());
+                    self.backend.send(Command::SetPreferences(preferences));
+                }
+                (Some(TabAction::SshUser), Some((_, vm))) => {
+                    self.dev.ssh_user = Some(crate::dev_ui::SshUserDialog::open(state, vm));
+                }
+                _ => {}
             }
             return;
         }

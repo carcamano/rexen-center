@@ -1032,6 +1032,20 @@ async fn remote_desktop_switch_and_address() {
         xen_core::consoles::vm_ssh(&m, web).address.as_deref(),
         Some("192.0.2.101")
     );
+    assert_eq!(xen_core::consoles::vm_ssh(&m, web).unavailable, None);
+    // The guest writes its addresses: what is not one is never used.
+    let mut hostile = (*m).clone();
+    let mut metrics = (**hostile.get(&web.guest_metrics).unwrap()).clone();
+    metrics.networks = [("0/ip".to_owned(), "10.0.0.5&calc".to_owned())].into();
+    hostile
+        .vm_guest_metrics
+        .insert(web.guest_metrics.clone(), std::sync::Arc::new(metrics));
+    let ssh = xen_core::consoles::vm_ssh(&hostile, web);
+    assert_eq!(ssh.address, None);
+    assert_eq!(
+        ssh.unavailable,
+        Some(xen_core::consoles::SshUnavailable::NoGuestAddress)
+    );
     let from = server.calls().len();
     ok(&run(&h, conn, DeviceRequest::EnableRdp { vm: r(WEB) }).await);
     assert_eq!(

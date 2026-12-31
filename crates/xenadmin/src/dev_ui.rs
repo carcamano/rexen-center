@@ -13,14 +13,15 @@
 //! through [`OpsUi`] (which asks the original's questions first).
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{
     Button, Color32, ComboBox, Context, CornerRadius, DragValue, Grid, Rect, RichText, ScrollArea,
-    Sense, Ui, pos2, vec2,
+    Sense, TextEdit, Ui, pos2, vec2,
 };
 use xapi::{Host, Pgpu, Pusb, Ref, VgpuType, Vm, VmRecord, Vtpm, Vusb};
-use xen_core::consoles::{self, CommandLine, Platform, SshError};
+use xen_core::consoles::{self, CommandLine, Platform};
 use xen_core::devices::{
     self, DeviceRequest, IntegratedGpu, PageVgpu, PlacementPolicy, VgpuChoice,
 };
@@ -1353,12 +1354,20 @@ pub fn external_tools_options(ui: &mut Ui, t: &mut ExternalTools) {
     ui.group(|ui| {
         ui.set_min_width(ui.available_width());
         ui.label(d.tools_ssh_group);
-        ui.radio_value(&mut t.ssh_console, SshConsole::System, d.tools_system);
-        // The two programs' paths start together, after the longer name.
+        // The three fields start together, after the longest name.
         egui::Grid::new("options-ssh-console")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
+                let system = ui.radio_value(&mut t.ssh_console, SshConsole::System, d.tools_system);
+                let command = TextEdit::singleline(&mut t.terminal_command)
+                    .hint_text(d.tools_terminal)
+                    .desired_width(f32::INFINITY);
+                let command = ui.add(command).labelled_by(system.id);
+                if command.on_hover_text(d.tools_terminal_hint).changed() {
+                    t.ssh_console = SshConsole::System;
+                }
+                ui.end_row();
                 ui.radio_value(&mut t.ssh_console, SshConsole::Putty, d.tools_putty);
                 if path_row(ui, &mut t.putty_location, Pick::Open(Vec::new()), |e| e).changed() {
                     t.ssh_console = SshConsole::Putty;
@@ -1377,6 +1386,61 @@ pub fn external_tools_options(ui: &mut Ui, t: &mut ExternalTools) {
         path_row(ui, &mut t.rdp_client, Pick::Open(Vec::new()), |e| e);
         ui.label(RichText::new(d.tools_rdp_hint).weak());
     });
+}
+
+/// The Console tab's Open In > SSH User: the login name for one VM.
+pub struct SshUserDialog {
+    uuid: String,
+    vm: String,
+    user: String,
+}
+
+impl SshUserDialog {
+    pub fn open(state: &AppState, vm: &VmRecord) -> Self {
+        Self {
+            uuid: vm.uuid.clone(),
+            vm: crate::tabs::vm_display_name(vm),
+            user: state.settings.preferences.vm_console(&vm.uuid).ssh_user,
+        }
+    }
+
+    /// Draws it; whether it closes.
+    fn window(&mut self, ctx: &Context, state: &AppState, backend: &BackendHandle) -> bool {
+        let d = dev_strings();
+        let (mut ok, mut cancel) = (false, false);
+        window(d.ssh_user_title.to_owned()).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(fill(
+                d.ssh_user_blurb,
+                &[
+                    ("vm", &ellipsis(&self.vm, 80)),
+                    ("user", consoles::DEFAULT_SSH_USER),
+                ],
+            ));
+            ui.horizontal(|ui| {
+                let label = ui.label(d.ssh_user_label);
+                ui.add(TextEdit::singleline(&mut self.user).desired_width(200.0))
+                    .labelled_by(label.id);
+            });
+            let user = self.user.trim();
+            let valid = user.is_empty() || consoles::valid_ssh_user(user);
+            if !valid {
+                ui.colored_label(ui.visuals().warn_fg_color, d.ssh_user_invalid);
+            }
+            dialog_buttons(ui, |row| {
+                ok = row
+                    .add_enabled(ButtonRole::Primary, valid, Button::new(d.ok))
+                    .clicked();
+                cancel = row.button(ButtonRole::Cancel, d.cancel).clicked();
+            });
+        });
+        if ok {
+            let mut preferences = state.settings.preferences.clone();
+            preferences.change_vm_console(&self.uuid, |c| c.ssh_user = self.user.trim().to_owned());
+            backend.send(Command::SetPreferences(preferences));
+        }
+        ok || cancel
+    }
 }
 
 // ---- the state of this module in the window ---------------------------------------------------
@@ -1403,6 +1467,8 @@ pub struct DevUi {
     pub console_note: Option<String>,
     /// The SSH console's problem (with "Configure SSH Console").
     pub ssh_problem: Option<String>,
+    /// The SSH user of a VM being chosen.
+    pub ssh_user: Option<SshUserDialog>,
     /// Open Options at External Tools.
     pub open_options: bool,
     /// The Remote Desktop address being probed: (id, connection, VM).
@@ -1410,6 +1476,9 @@ pub struct DevUi {
     /// The port probed for Remote Desktop (0: 3389; tests use a local
     /// listener's).
     pub rdp_port: u16,
+    /// Whether a program is installed (none: [`consoles::program_exists`];
+    /// tests say which are, so that they do not depend on the machine).
+    pub program_exists: Option<fn(&Path) -> bool>,
     pub errors: Vec<String>,
 }
 
@@ -1713,20 +1782,26 @@ impl DevUi {
         let d = dev_strings();
         match request {
             ConsoleRequest::Ssh(address) => {
-                let tools = &state.settings.preferences.external_tools;
-                match consoles::ssh_command(tools, Platform::current(), "root", &address, |p| {
-                    p.exists()
-                }) {
-                    Ok(cmd) => {
-                        if self.launch(&cmd).is_err() {
-                            self.ssh_problem = Some(d.ssh_failed.to_owned());
-                        }
-                    }
-                    Err(SshError::NotConfigured) => {
-                        self.ssh_problem = Some(d.ssh_not_configured.to_owned());
-                    }
-                    Err(SshError::Missing(_)) => self.ssh_problem = Some(d.ssh_missing.to_owned()),
-                }
+                let preferences = &state.settings.preferences;
+                let tools = &preferences.external_tools;
+                let user = vm
+                    .and_then(|r| conn.model.get(r))
+                    .map(|vm| preferences.vm_console(&vm.uuid).ssh_user)
+                    .filter(|user| !user.is_empty());
+                let command = consoles::ssh_command(
+                    tools,
+                    Platform::current(),
+                    user.as_deref(),
+                    &address,
+                    self.program_exists.unwrap_or(consoles::program_exists),
+                );
+                self.ssh_problem = match command {
+                    Ok(cmd) => self
+                        .launch(&cmd)
+                        .err()
+                        .map(|e| dev_strings::ssh_launch_error_text(tools.ssh_console, &e)),
+                    Err(e) => Some(dev_strings::ssh_error_text(&e)),
+                };
             }
             ConsoleRequest::Rdp => {
                 let Some(vm) = vm.and_then(|r| conn.model.get(r).map(|v| (r, v))) else {
@@ -1790,6 +1865,11 @@ impl DevUi {
                 _ => self.memory = None,
             }
         }
+        if let Some(dlg) = self.ssh_user.as_mut()
+            && dlg.window(ctx, state, backend)
+        {
+            self.ssh_user = None;
+        }
         if let Some(problem) = self.ssh_problem.clone() {
             let d = dev_strings();
             let (mut configure, mut cancel) = (false, false);
@@ -1827,13 +1907,17 @@ pub fn console_buttons(
         (None, Some(h)) => consoles::host_ssh(m, h),
         _ => return None,
     };
-    if ssh.visible
-        && ui
-            .add_enabled(ssh.address.is_some(), Button::new(d.ssh_button))
-            .clicked()
-        && let Some(a) = ssh.address
-    {
-        out = Some(ConsoleRequest::Ssh(a));
+    if ssh.visible {
+        let r = ui.add_enabled(ssh.address.is_some(), Button::new(d.ssh_button));
+        let r = match ssh.unavailable {
+            Some(why) => r.on_disabled_hover_text(dev_strings::ssh_unavailable_text(why)),
+            None => r,
+        };
+        if r.clicked()
+            && let Some(a) = ssh.address
+        {
+            out = Some(ConsoleRequest::Ssh(a));
+        }
     }
     if let Some(vm) = vm {
         let rdp = consoles::rdp_state(m, vm);

@@ -1,5 +1,5 @@
 <!--
-  The download links below name the release version (v0.6.0); update them
+  The download links below name the release version (v0.7.0); update them
   together with the workspace version in Cargo.toml at each release.
   Screenshots: docs/screenshots/, rendered from the mock server (see
   "Development and tests").
@@ -57,7 +57,8 @@
   bonds, pools, HA, Active Directory users, vApps, schedules and disaster recovery,
   with the original's wizards and confirmations.
 - 📺 **Console** for every VM and host: scaled or 1:1, undocked or full screen,
-  scancodes so the guest's own keyboard layout applies, clipboard both ways.
+  scancodes so the guest's own keyboard layout applies (or the layout you say it
+  has), clipboard both ways or typed key by key, or your own terminal over SSH.
 - 📈 **Performance graphs and alerts** from XAPI's round-robin databases, with the
   original's zoom levels and alert settings.
 - 🩹 **Server updates**: what each XCP-ng server has pending, and a rolling pool
@@ -89,19 +90,19 @@
 
 ## Download
 
-Version **0.6.0** — [all releases](https://github.com/carcamano/rexen-center/releases) · [release notes](https://github.com/carcamano/rexen-center/releases/tag/v0.6.0) ·
-[`SHA256SUMS`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/SHA256SUMS) ·
-[`SHA256SUMS.minisig`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/SHA256SUMS.minisig)
+Version **0.7.0** — [all releases](https://github.com/carcamano/rexen-center/releases) · [release notes](https://github.com/carcamano/rexen-center/releases/tag/v0.7.0) ·
+[`SHA256SUMS`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/SHA256SUMS) ·
+[`SHA256SUMS.minisig`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/SHA256SUMS.minisig)
 
 | Platform | File | Kind |
 |---|---|---|
-| 🍎 macOS 11+ — Apple Silicon | [`rexen-center-0.6.0-macos-arm64.dmg`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center-0.6.0-macos-arm64.dmg) | disk image |
-| 🍎 macOS 11+ — Intel | [`rexen-center-0.6.0-macos-x86_64.dmg`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center-0.6.0-macos-x86_64.dmg) | disk image |
-| 🪟 Windows 10 / 11 — x64 | [`rexen-center-0.6.0-windows-x64.msi`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center-0.6.0-windows-x64.msi) | installer |
-| 🪟 Windows 10 / 11 — x64 | [`rexen-center-0.6.0-windows-x64.zip`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center-0.6.0-windows-x64.zip) | portable |
-| 🐧 Debian 12+, Ubuntu 22.04+ — x86_64 | [`rexen-center_0.6.0-1_amd64.deb`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center_0.6.0-1_amd64.deb) | package |
-| 🐧 Fedora — x86_64 | [`rexen-center-0.6.0-1.x86_64.rpm`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center-0.6.0-1.x86_64.rpm) | package |
-| 🐧 Other Linux — x86_64, glibc 2.35+ | [`rexen-center-0.6.0-linux-x86_64.tar.gz`](https://github.com/carcamano/rexen-center/releases/download/v0.6.0/rexen-center-0.6.0-linux-x86_64.tar.gz) | archive |
+| 🍎 macOS 11+ — Apple Silicon | [`rexen-center-0.7.0-macos-arm64.dmg`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center-0.7.0-macos-arm64.dmg) | disk image |
+| 🍎 macOS 11+ — Intel | [`rexen-center-0.7.0-macos-x86_64.dmg`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center-0.7.0-macos-x86_64.dmg) | disk image |
+| 🪟 Windows 10 / 11 — x64 | [`rexen-center-0.7.0-windows-x64.msi`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center-0.7.0-windows-x64.msi) | installer |
+| 🪟 Windows 10 / 11 — x64 | [`rexen-center-0.7.0-windows-x64.zip`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center-0.7.0-windows-x64.zip) | portable |
+| 🐧 Debian 12+, Ubuntu 22.04+ — x86_64 | [`rexen-center_0.7.0-1_amd64.deb`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center_0.7.0-1_amd64.deb) | package |
+| 🐧 Fedora — x86_64 | [`rexen-center-0.7.0-1.x86_64.rpm`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center-0.7.0-1.x86_64.rpm) | package |
+| 🐧 Other Linux — x86_64, glibc 2.35+ | [`rexen-center-0.7.0-linux-x86_64.tar.gz`](https://github.com/carcamano/rexen-center/releases/download/v0.7.0/rexen-center-0.7.0-linux-x86_64.tar.gz) | archive |
 
 The packages are built by GitHub Actions from the tagged source
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)). Check them with
@@ -164,7 +165,7 @@ SmartScreen may say **"Windows protected your PC"**: click **More info**, then
 <summary><b>🐧 Debian and Ubuntu</b> — the <code>.deb</code> package</summary>
 
 ```sh
-sudo apt install ./rexen-center_0.6.0-1_amd64.deb
+sudo apt install ./rexen-center_0.7.0-1_amd64.deb
 ```
 
 apt pulls in the libraries it needs. Remove it with `sudo apt remove rexen-center`.
@@ -175,7 +176,7 @@ apt pulls in the libraries it needs. Remove it with `sudo apt remove rexen-cente
 <summary><b>🐧 Fedora</b> — the <code>.rpm</code> package</summary>
 
 ```sh
-sudo dnf install ./rexen-center-0.6.0-1.x86_64.rpm
+sudo dnf install ./rexen-center-0.7.0-1.x86_64.rpm
 ```
 
 Remove it with `sudo dnf remove rexen-center`.
@@ -186,8 +187,8 @@ Remove it with `sudo dnf remove rexen-center`.
 <summary><b>🐧 Other Linux</b> — the <code>.tar.gz</code> archive</summary>
 
 ```sh
-tar xzf rexen-center-0.6.0-linux-x86_64.tar.gz
-rexen-center-0.6.0/bin/rexencenter
+tar xzf rexen-center-0.7.0-linux-x86_64.tar.gz
+rexen-center-0.7.0/bin/rexencenter
 ```
 
 Copy `share/` to `~/.local/share` for the menu entry and icon. It needs glibc 2.35 or
@@ -392,7 +393,19 @@ questions and messages. Open an area to see what works:
   any scale (wheel included), and Right Ctrl to release the keyboard.
   Keys go as **XT scancodes** of their physical position (QEMU Extended Key
   Event), so the guest's own layout (US, ABNT2…) decides the characters;
-  consoles without it (PV guests, dom0) get keysyms. The console
+  consoles without it (PV guests, dom0) get keysyms.
+  **Guest Keyboard** (this console's own) is for a guest whose layout is
+  not yours, chosen per VM and remembered: *Same as Mine* (the default, by
+  position), *US* or *Portuguese (Brazil, ABNT2)*. With one chosen, the
+  character you type goes as the keys that type it in the guest, with
+  Shift, AltGr or a dead key; Ctrl and Alt go with the key that has the
+  same symbol there, or with the position when none has; keys that type
+  nothing go by position. **Paste as Keystrokes** (this console's own; also
+  full screen and in the undocked window) types your clipboard's text into
+  the guest key by key, for guests that do not take the clipboard: it asks
+  first when the text has line ends or characters the guest's layout
+  cannot type, asks for that layout when it is not known, and stops with
+  Esc. Ctrl+V stays the guest's own paste. The console
   **reconnects by itself** after a reboot, a toolstack restart or a dropped
   link while the VM runs, shows the original's messages when it is shut
   down, suspended or paused (with "Click here to start it" / "resume it"),
@@ -413,10 +426,17 @@ questions and messages. Open an area to see what works:
   5 seconds and when the session ends. To compare on a real host, start
   with `REXEN_CONSOLE_PACING=after-decode` (one request after each update,
   as the original and as before) or `on-header`;
-- **external consoles**: Launch SSH Console on the Console tab (Linux VMs
-  with an address, and servers) runs the platform's terminal with `ssh
-  root@<address>`, or PuTTY or an OpenSSH binary set in Options > External
-  Tools; Remote Desktop (Windows guests whose agent offers it: Turn on
+- **external consoles**: Launch SSH Console on the Console tab, or **Open
+  In > System Terminal (SSH)** next to Undock (Linux VMs with an address,
+  and servers; the menu says why when it cannot), runs the platform's
+  terminal with `ssh root@<address>`, or PuTTY or an OpenSSH binary set in
+  Options > External Tools. Open In > SSH User sets another user for that
+  VM. On Linux the terminal is the first found of `x-terminal-emulator`,
+  `xdg-terminal-exec`, Ptyxis, GNOME Console, GNOME Terminal, Konsole, the
+  Xfce and MATE terminals, Alacritty, kitty, WezTerm, foot and xterm; a
+  command set beside it in Options replaces it on any system (a program and its
+  arguments, `ssh` and the address go after them, no shell involved).
+  Remote Desktop (Windows guests whose agent offers it: Turn on
   Remote Desktop, then Open Remote Desktop) finds the address that accepts
   port 3389 and starts the platform's client (`mstsc` on Windows, the
   `.rdp` handler on macOS, `xfreerdp` elsewhere, or a program set in
@@ -980,7 +1000,14 @@ Windows key, Ctrl+Alt+Del) never reach the console, as in the original
 without its Windows keyboard hook; use the buttons and Ctrl+Alt+Insert.
 egui reports numpad keys as their main-keyboard twins (same characters,
 other scancodes), and gives no key event for numpad `*` and `.` on some
-platforms. A VNC password (a guest's own VNC server) is not supported: XAPI
+platforms. With a guest keyboard layout chosen, a character key is pressed
+and released at once and repeats with your keyboard's repeat, so holding one
+down is not seen as such by the guest (a game); Caps Lock is not sent, since
+the characters typed already follow it; and `´` and `¨` by themselves cannot
+be typed into an ABNT2 guest, because Linux and Windows guests disagree about
+their keys. Only macOS tells this console which layout your own keyboard has,
+so on Windows and Linux Paste as Keystrokes asks for the guest's layout while
+it is *Same as Mine*. A VNC password (a guest's own VNC server) is not supported: XAPI
 consoles never ask for one. Over a slow link a floor remains whatever the
 client does: a key press shows one round trip, plus one tick of the
 server's timer (30 ms at best), plus one frame later. After a quiet moment
@@ -1787,7 +1814,12 @@ end to end:
   ABNT2 positions, Tab and arrows kept from egui), the mouse landing on the
   guest pixel under it while scaled, Ctrl+Alt+Del, paste, undock, full
   screen, reconnection after a reboot, the switch to the Console tab on
-  Start, and the server console sending nothing;
+  Start, and the server console sending nothing; guest keyboard layouts:
+  every character of the US and ABNT2 keymaps and of their dead keys typed
+  into a simulated guest with the Linux keymap, AltGr, Ctrl and Alt
+  combinations, keys let go of when the window, the tab or the session
+  goes away; Paste as Keystrokes with its question, its pace and its ways
+  to stop, and Ctrl+V with an empty clipboard and with an image;
 - performance data: `rrd_updates` and whole RRDs in JSON and XML, read
   from sanitized answers of a real XCP-ng 8.3 host
   (`tests/fixtures/rrd/`) and served by the mock (made-up values that
@@ -1958,7 +1990,8 @@ end to end:
   and every refusal; in the window: both tabs, the Properties pages and
   dialogs, the vTPM manager, the memory dialog and wizard, and the SSH
   and Remote Desktop command lines (recorded, never started; a unit test
-  starts a harmless local program through the launcher);
+  starts a harmless local program through the launcher), the terminals
+  tried on Linux, the user and command chosen, and what is refused;
 - the MCP server (`crates/xen-mcp/tests`, a scripted client over the same
   line protocol as stdio): the handshake and version negotiation, the tool
   and resource lists, every read tool and resource checked against the
@@ -2287,7 +2320,7 @@ same directory explains how to rebuild it with opam.
 | `crates/xapi-codegen` | The generator for `crates/xapi/src/generated/`, and the pinned datamodel in `data/`. |
 | `crates/xen-core` | UI-independent backend: the connection manager and per-connection actors (login, TOFU, redirect, heartbeat, reconnection), the live object cache (one map per class), its tree and the facts derived from it (VM home, SR state, host memory, NIC and network names), the VM and host operations (when each is offered, how each runs as XAPI tasks), VM creation, templates, snapshots and disks (`provisioning`, `provision_run`), storage (`storage`, `storage_run`), networking (`network`, `network_run`), pools and pool and server settings (`pool`, `properties`, `pool_run`), high availability and Active Directory (`ha`, `ad`, `ha_run`), XVA files and the import and export wizards' rules (`xva`: the streaming verifier, XXH64, `ova.xml`, `.gz`) and the transfers (`xva_run`), OVF/OVA packages and disk images (`ovf`: the descriptor read with roxmltree and written with quick-xml; `ovf_package`: folders and OVAs, manifests and signatures; `ova`: tar; `disk_image`: VHD, raw, ISO and the formats refused; `ovf_rules`: the wizards' rules) and their transfers (`ovf_run`), the Migrate / Move / Copy wizard's rules and runs (`migrate`, `migrate_run`), vApps (`vapp`, `vapp_run`), scheduled snapshots (`vmss`, `vmss_run`), backups (`backup`: the jobs, schedules, chains and retention; `backup_files`: hashing, checking and locking; `backup_run`; `backup_headless`: `--backup`) and disaster recovery (`dr`, `dr_run`), folders, tags and custom fields (`org`, `org_run`), GPUs, USB, vTPMs and memory settings (`devices`, `memory`, `devices_run`), the external SSH and Remote Desktop consoles (`consoles`) and searches (`search`: the model and the `.xensearch` XML; `search_eval`: properties, filters, grouping, views and built-in searches; `search_metrics`: the Search tab's figures), the consoles (finding a VM's console, opening it, reconnecting), the performance feeds and default graphs, alerts and the perfmon settings, the RBAC check, the operation history, settings, known servers and the keyring store. |
 | `crates/xen-rrd` | XAPI performance data: the `rrd_updates`, `host_rrds` and `vm_rrds` client (JSON or XML, the session reference kept out of logs and errors), their parsers, and the four archives the graphs draw from. |
-| `crates/xen-vnc` | VNC client for XAPI consoles: the `CONNECT` tunnel, the RFB protocol and decoders, the framebuffer, XT scancodes, and a fake guest console for tests (feature `testing`). Its ZRLE decoder derives from [vnc-rs](https://github.com/HsuJv/vnc-rs) 0.6.1 (MIT, see `crates/xen-vnc/LICENSE-vnc-rs`). |
+| `crates/xen-vnc` | VNC client for XAPI consoles: the `CONNECT` tunnel, the RFB protocol and decoders, the framebuffer, XT scancodes, the guest keyboard layouts, and a fake guest console for tests (feature `testing`). Its ZRLE decoder derives from [vnc-rs](https://github.com/HsuJv/vnc-rs) 0.6.1 (MIT, see `crates/xen-vnc/LICENSE-vnc-rs`). |
 | `crates/xen-mcp` | The MCP server (`rexencenter --mcp`): the JSON-RPC handler with its stdio and HTTP transports, the HTTP token, the tools and resources over `xen-core`'s cache and operations, `mcp.toml`, the write rules and the audit log. |
 | `crates/vmware-import` | A small read-only vSphere client for Import from VMware: login, the list of VMs and their devices, why one cannot be imported, datastore files read by ranges over HTTPS with retries, logout; and a mock vSphere server for tests (feature `testing`). |
 | `crates/xen-update` | The updates: the GitHub release check and download (reqwest over rustls, the system's certificate authorities and proxy), semantic version comparison, how the running copy was installed (`method`: a platform-neutral core over a probe of the system), the package for that method and architecture, the SHA-256 check against `SHA256SUMS` and the release key's minisign signature of it (`signature`), the daily throttle and skipped version (`update.toml`), the in-place swap with rollback and the installer hand-over (`apply`), the flow the window drives (`updater`), and a fake release server for tests (feature `testing`). |

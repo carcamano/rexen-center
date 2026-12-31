@@ -275,3 +275,14 @@ pub fn double_click_action() -> TitleAction {
         .map(|v| v.to_string());
     unified_title_bar::double_click_action(value.as_deref())
 }
+
+/// The input source selected in the menu bar, by its identifier
+/// (`com.apple.keylayout.US`).
+pub fn keyboard_layout() -> Option<String> {
+    use objc2::AnyThread;
+    let domain = NSString::from_str("com.apple.HIToolbox");
+    let key = NSString::from_str("AppleCurrentKeyboardLayoutInputSourceID");
+    NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&domain))?
+        .stringForKey(&key)
+        .map(|v| v.to_string())
+}

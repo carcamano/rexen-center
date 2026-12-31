@@ -162,6 +162,23 @@ pub struct Preferences {
     /// View > Console Statistics: the numbers of the console's session
     /// (updates per second, bytes, intervals) in its corner.
     pub console_statistics: bool,
+    /// What was chosen for a VM's console, by the VM's UUID; only VMs with
+    /// something chosen are here (this console's own).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vm_consoles: BTreeMap<String, VmConsole>,
+}
+
+/// The choices of one VM's console; empty ones are the defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VmConsole {
+    /// The login name for SSH; empty: `root`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ssh_user: String,
+    /// The guest's keyboard layout ([`xen_vnc::GuestLayout::tag`]); empty,
+    /// or one this version does not know: the same as the local one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keyboard: String,
 }
 
 /// The colour theme (this console's own; the original had none).
@@ -197,6 +214,9 @@ pub struct ExternalTools {
     pub ssh_console: SshConsole,
     pub putty_location: String,
     pub openssh_location: String,
+    /// The terminal [`SshConsole::System`] runs `ssh` in: a program and its
+    /// arguments, before `ssh <user>@<address>`; empty: the platform's.
+    pub terminal_command: String,
     /// A Remote Desktop program run with `/v:<address>`; empty: the
     /// platform's client.
     pub rdp_client: String,
@@ -219,11 +239,29 @@ impl Default for Preferences {
             check_for_updates: true,
             check_server_updates: true,
             console_statistics: false,
+            vm_consoles: BTreeMap::new(),
         }
     }
 }
 
 impl Preferences {
+    /// The console choices of the VM with this UUID.
+    pub fn vm_console(&self, uuid: &str) -> VmConsole {
+        self.vm_consoles.get(uuid).cloned().unwrap_or_default()
+    }
+
+    /// Changes the console choices of the VM with this UUID; a VM with
+    /// nothing chosen is not kept.
+    pub fn change_vm_console(&mut self, uuid: &str, change: impl FnOnce(&mut VmConsole)) {
+        let mut console = self.vm_console(uuid);
+        change(&mut console);
+        if console == VmConsole::default() {
+            self.vm_consoles.remove(uuid);
+        } else {
+            self.vm_consoles.insert(uuid.to_owned(), console);
+        }
+    }
+
     /// Tree options for these view preferences and a name filter.
     pub fn tree_options(&self, filter: &str) -> crate::model::TreeOptions {
         crate::model::TreeOptions {
@@ -410,6 +448,13 @@ mod tests {
         settings.preferences.theme = ThemeSetting::Dark;
         settings.preferences.language = "pt-BR".into();
         settings.preferences.check_for_updates = false;
+        settings.preferences.external_tools.terminal_command = "kitty --hold".into();
+        settings
+            .preferences
+            .change_vm_console("uuid-1", |c| c.ssh_user = "debian".into());
+        settings
+            .preferences
+            .change_vm_console("uuid-2", |c| c.keyboard = "br-abnt2".into());
         settings.upsert_server(SavedServer {
             address: "10.0.0.1".into(),
             username: "root".into(),
@@ -450,11 +495,48 @@ mod tests {
         assert_eq!(s.preferences.language, "");
         // Files from before the updates check for them.
         assert!(s.preferences.check_for_updates);
+        // Files from before the consoles' choices have none.
+        assert!(s.preferences.vm_consoles.is_empty());
+        assert_eq!(s.preferences.external_tools.terminal_command, "");
         fs::write(paths.settings_file(), "not = [toml").unwrap();
         assert!(matches!(
             load_settings(&paths),
             Err(SettingsError::Parse { .. })
         ));
+        let _ = fs::remove_dir_all(&paths.dir);
+    }
+
+    /// A user who chooses nothing gets no new section, and going back to
+    /// the defaults removes a VM's.
+    #[test]
+    fn only_vms_with_a_choice_are_written() {
+        let mut p = Preferences::default();
+        let text = toml::to_string_pretty(&p).unwrap();
+        assert!(!text.contains("vm_consoles"), "{text}");
+        p.change_vm_console("uuid-1", |c| c.ssh_user = "debian".into());
+        assert_eq!(p.vm_console("uuid-1").ssh_user, "debian");
+        assert_eq!(p.vm_console("uuid-2"), VmConsole::default());
+        p.change_vm_console("uuid-1", |c| c.ssh_user.clear());
+        assert!(p.vm_consoles.is_empty());
+    }
+
+    /// A layout a later version wrote does not make the file unreadable,
+    /// and is kept.
+    #[test]
+    fn an_unknown_keyboard_layout_is_kept() {
+        let paths = ConfigPaths::at(temp_dir("keyboard"));
+        fs::create_dir_all(&paths.dir).unwrap();
+        fs::write(
+            paths.settings_file(),
+            "[preferences.vm_consoles.uuid-1]\nkeyboard = \"tlh\"\n",
+        )
+        .unwrap();
+        let mut s = load_settings(&paths).unwrap();
+        let tag = s.preferences.vm_console("uuid-1").keyboard;
+        assert_eq!(xen_vnc::GuestLayout::from_tag(&tag), None);
+        s.preferences
+            .change_vm_console("uuid-1", |c| c.ssh_user = "debian".into());
+        assert_eq!(s.preferences.vm_console("uuid-1").keyboard, "tlh");
         let _ = fs::remove_dir_all(&paths.dir);
     }
 

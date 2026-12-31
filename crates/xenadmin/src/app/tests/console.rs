@@ -468,6 +468,456 @@ fn the_console_tab_shows_the_guest_and_sends_input() {
     });
 }
 
+/// The mock's running VM with its console shown and focused.
+fn focused_console(
+    runtime: &tokio::runtime::Runtime,
+    ext_key: bool,
+) -> (
+    MockServer,
+    Harness<'static, XenAdminApp>,
+    ConsoleKey,
+    xen_vnc::testing::MockConsole,
+) {
+    let (server, mut harness) = mock_harness(runtime);
+    let conn = first_conn(&harness).unwrap().id;
+    let vm = Ref::<Vm>::new("OpaqueRef:vm-0001");
+    let key: ConsoleKey = (conn, ConsoleTarget::Vm(vm.clone()));
+    let guest = server.console(vm.as_str());
+    guest.set_ext_key(ext_key);
+    harness.state_mut().selection = Some(Selection::Vm(conn, vm));
+    settle(&mut harness);
+    click_first(&mut harness, tab_strings().tab_console);
+    step_until(&mut harness, "the console", |h| {
+        connected(h, &key)
+            && (!ext_key || status(h, &key) == Some(ConsoleStatus::Connected { scancodes: true }))
+    });
+    let center = image_rect(&harness, &key).center();
+    click_at(&mut harness, center);
+    guest.clear_received();
+    (server, harness, key, guest)
+}
+
+/// A key as egui-winit reports it: the key event, then its text.
+fn typed_key(h: &Harness<'_, XenAdminApp>, key: Key, text: &str) {
+    key_event(h, key, Some(key), true);
+    h.event(Event::Text(text.into()));
+    key_event(h, key, Some(key), false);
+}
+
+fn chosen_keyboards(h: &Harness<'_, XenAdminApp>) -> Vec<String> {
+    let state = h.state().backend.state();
+    let consoles = &state.settings.preferences.vm_consoles;
+    consoles.values().map(|c| c.keyboard.clone()).collect()
+}
+
+/// A guest layout chosen in the toolbar is remembered for the VM, and the
+/// characters typed here then go as the keys that type them there. Keys do
+/// not stay down when the console loses the keyboard.
+#[test]
+fn a_guest_keyboard_layout_is_chosen_remembered_and_used() {
+    let runtime = runtime();
+    let (_server, mut h, key, guest) = focused_console(&runtime, true);
+    let t = tab_strings();
+
+    // Same as Mine: by position, the text is not used.
+    typed_key(&h, Key::Slash, "/");
+    step_until(&mut h, "the position", |_| guest.scancodes().len() == 2);
+    assert_eq!(guest.scancodes(), [(true, 0x35), (false, 0x35)]);
+    assert!(chosen_keyboards(&h).is_empty());
+
+    h.get_by_label(t.con_keyboard).click();
+    settle(&mut h);
+    h.get_by_label(t.con_keyboard_abnt2).click();
+    step_until(&mut h, "the choice", |h| {
+        chosen_keyboards(h) == ["br-abnt2"]
+    });
+    settle(&mut h);
+    let label = fill(t.con_keyboard_chosen, &[("layout", t.con_keyboard_abnt2)]);
+    h.get_by_label(&label);
+    let center = image_rect(&h, &key).center();
+    click_at(&mut h, center);
+    guest.clear_received();
+    typed_key(&h, Key::Slash, "/");
+    typed_key(&h, Key::Semicolon, ";");
+    step_until(&mut h, "the keys", |_| guest.scancodes().len() == 4);
+    assert_eq!(
+        guest.scancodes(),
+        [(true, 0x73), (false, 0x73), (true, 0x35), (false, 0x35)]
+    );
+
+    // A character the layout does not have: nothing goes, and it is said.
+    guest.clear_received();
+    typed_key(&h, Key::Num5, "€");
+    h.step();
+    step_until(&mut h, "the note", |h| {
+        h.query_by_label(t.con_cannot_type).is_some()
+    });
+    assert!(guest.scancodes().is_empty());
+
+    // The window goes to the back with Shift and an arrow held.
+    let held = |h: &mut Harness<'_, XenAdminApp>, what: &str| {
+        guest.clear_received();
+        for k in [Key::ShiftLeft, Key::ArrowUp] {
+            key_event(h, k, Some(k), true);
+        }
+        step_until(h, what, |_| guest.scancodes().len() == 2);
+    };
+    let released = |h: &mut Harness<'_, XenAdminApp>, what: &str| {
+        step_until(h, what, |_| guest.scancodes().len() == 4);
+        let mut up = guest.scancodes().split_off(2);
+        up.sort_unstable();
+        assert_eq!(up, [(false, 0x2a), (false, 0xc8)], "{what}");
+    };
+    held(&mut h, "held");
+    h.event(Event::WindowFocused(false));
+    released(&mut h, "released with the window's focus");
+    h.event(Event::WindowFocused(true));
+    // And when another tab takes the console's place.
+    held(&mut h, "held again");
+    click_first(&mut h, t.tab_general);
+    released(&mut h, "released with the tab");
+}
+
+/// A console in keysym mode follows the local layout already: the choice
+/// is not offered, and one made before changes nothing.
+#[test]
+fn a_guest_layout_does_not_change_a_keysym_console() {
+    let runtime = runtime();
+    let (_server, mut h, key, guest) = focused_console(&runtime, false);
+    let t = tab_strings();
+    let uuid = {
+        let conn = first_conn(&h).unwrap();
+        let ConsoleTarget::Vm(vm) = &key.1 else {
+            unreachable!()
+        };
+        conn.model.get(vm).unwrap().uuid.clone()
+    };
+    let mut p = h.state().backend.state().settings.preferences.clone();
+    p.change_vm_console(&uuid, |c| c.keyboard = "br-abnt2".into());
+    h.state().backend.send(Command::SetPreferences(p));
+    step_until(&mut h, "the choice", |h| {
+        chosen_keyboards(h) == ["br-abnt2"]
+    });
+    settle(&mut h);
+    typed_key(&h, Key::Slash, "/");
+    step_until(&mut h, "the keysym", |_| guest.keysyms().len() == 2);
+    assert_eq!(guest.keysyms(), [(true, 0x2f), (false, 0x2f)]);
+    let label = fill(t.con_keyboard_chosen, &[("layout", t.con_keyboard_abnt2)]);
+    assert!(h.get_by_label(&label).accesskit_node().is_disabled());
+}
+
+/// Ctrl+V reaches the guest whatever the clipboard holds. egui-winit sends
+/// no key press for it: with text a paste event, with an image another
+/// one, and with nothing on the clipboard only V's release.
+#[test]
+fn ctrl_v_reaches_the_guest_with_an_empty_clipboard_and_with_an_image() {
+    const CTRL_V: [(bool, u32); 4] = [(true, 0x1d), (true, 0x2f), (false, 0x2f), (false, 0x1d)];
+    let runtime = runtime();
+    for ext_key in [true, false] {
+        let (_server, mut h, _, guest) = focused_console(&runtime, ext_key);
+        let ctrl = |h: &Harness<'_, XenAdminApp>, pressed| {
+            key_event(h, Key::ControlLeft, Some(Key::ControlLeft), pressed);
+        };
+        let v_up = |h: &Harness<'_, XenAdminApp>| key_event(h, Key::V, Some(Key::V), false);
+        let image = std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED));
+        let check = |h: &mut Harness<'_, XenAdminApp>, what: &str| {
+            let sent = || {
+                if ext_key {
+                    guest.scancodes()
+                } else {
+                    // The same keys by their keysyms.
+                    let scancode = |k| match k {
+                        0xffe3 => 0x1d,
+                        0x76 => 0x2f,
+                        other => other,
+                    };
+                    let keys = guest.keysyms().into_iter();
+                    keys.map(|(down, k)| (down, scancode(k))).collect()
+                }
+            };
+            step_until(h, what, |_| sent().len() >= 4);
+            settle(h);
+            assert_eq!(sent(), CTRL_V, "{what}");
+            guest.clear_received();
+        };
+
+        // Text, as always: once, though V's release comes too.
+        ctrl(&h, true);
+        h.event(Event::Paste("x".into()));
+        v_up(&h);
+        ctrl(&h, false);
+        check(&mut h, "text");
+
+        ctrl(&h, true);
+        h.event(Event::PasteImage(image));
+        v_up(&h);
+        ctrl(&h, false);
+        check(&mut h, "an image");
+
+        ctrl(&h, true);
+        h.step();
+        v_up(&h);
+        ctrl(&h, false);
+        check(&mut h, "nothing");
+
+        // Ctrl let go of before V.
+        ctrl(&h, true);
+        h.step();
+        ctrl(&h, false);
+        v_up(&h);
+        step_until(&mut h, "Ctrl first", |_| guest.received().len() >= 6);
+        settle(&mut h);
+        if ext_key {
+            // Ctrl alone, then the V it was for.
+            assert_eq!(guest.scancodes()[2..], CTRL_V);
+        }
+        guest.clear_received();
+
+        // A V pressed elsewhere and released here types nothing.
+        v_up(&h);
+        settle(&mut h);
+        h.run_steps(5);
+        assert!(guest.scancodes().is_empty() && guest.keysyms().is_empty());
+    }
+}
+
+/// Clicks Paste as Keystrokes and has the clipboard answer `text`.
+fn paste_keys(h: &mut Harness<'_, XenAdminApp>, text: &str) {
+    h.get_by_label(tab_strings().con_paste_keys).click();
+    h.step();
+    h.event(Event::Paste(text.into()));
+    h.step();
+    h.step();
+}
+
+/// What a guest with `layout` shows for the scancodes received, by the
+/// strokes of its characters (without dead keys).
+fn text_typed(guest: &xen_vnc::testing::MockConsole, layout: xen_vnc::GuestLayout) -> String {
+    let mut shift = false;
+    let mut out = String::new();
+    for (down, code) in guest.scancodes() {
+        match code {
+            0x2a => shift = down,
+            _ if down => {
+                let c = "\n\t".chars().chain(' '..='~').find(|c| {
+                    layout
+                        .stroke(*c)
+                        .is_some_and(|s| s.key.scancode() == code && s.shift == shift)
+                });
+                out.push(c.unwrap_or('?'));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every key that went down in the guest came up again.
+fn all_up(guest: &xen_vnc::testing::MockConsole) -> bool {
+    let mut down = std::collections::BTreeSet::new();
+    for (d, code) in guest.scancodes() {
+        if d {
+            down.insert(code);
+        } else {
+            down.remove(&code);
+        }
+    }
+    down.is_empty()
+}
+
+/// Paste as Keystrokes: typed at once when there is nothing to ask, with
+/// the layout chosen for the VM; the guest's clipboard is left alone.
+#[test]
+fn the_clipboard_is_typed_key_by_key() {
+    use xen_vnc::GuestLayout;
+    let runtime = runtime();
+    let (_server, mut h, key, guest) = focused_console(&runtime, true);
+    let t = tab_strings();
+
+    // Same as Mine, and this computer's layout is not known: asked for,
+    // and nothing is guessed.
+    paste_keys(&mut h, "ls -l /etc");
+    assert!(h.query_by_label(t.con_paste_which).is_some());
+    let type_button = |h: &Harness<'_, XenAdminApp>, label: &str| {
+        !h.get_by_label(label).accesskit_node().is_disabled()
+    };
+    assert!(!type_button(&h, t.con_paste_type));
+    settle(&mut h);
+    assert!(guest.scancodes().is_empty());
+    h.get_by_label(t.con_keyboard_abnt2).click();
+    settle(&mut h);
+    assert!(type_button(&h, t.con_paste_type));
+    h.get_by_label(t.con_paste_type).click();
+    step_until(&mut h, "typed", |_| {
+        text_typed(&guest, GuestLayout::Abnt2) == "ls -l /etc"
+    });
+    // Only this paste: the VM's own setting is as it was.
+    assert!(chosen_keyboards(&h).is_empty());
+
+    // With a layout chosen: no question for one line of its characters.
+    let uuid = {
+        let ConsoleTarget::Vm(vm) = &key.1 else {
+            unreachable!()
+        };
+        let conn = first_conn(&h).unwrap();
+        conn.model.get(vm).unwrap().uuid.clone()
+    };
+    let mut p = h.state().backend.state().settings.preferences.clone();
+    p.change_vm_console(&uuid, |c| c.keyboard = "br-abnt2".into());
+    h.state().backend.send(Command::SetPreferences(p));
+    step_until(&mut h, "the layout", |h| {
+        chosen_keyboards(h) == ["br-abnt2"]
+    });
+    settle(&mut h);
+    guest.clear_received();
+    paste_keys(&mut h, "a;[b]/?");
+    step_until(&mut h, "typed", |_| {
+        text_typed(&guest, GuestLayout::Abnt2) == "a;[b]/?"
+    });
+    assert!(all_up(&guest));
+    assert!(guest.cut_texts().is_empty());
+
+    // Lines and characters it does not have: asked, listed, and typed
+    // without them.
+    guest.clear_received();
+    paste_keys(&mut h, "id\r\necho 5€\r");
+    h.get_by_label(&fill(t.con_paste_line_ends, &[("count", "2")]));
+    h.get_by_label("€ (U+20AC)");
+    settle(&mut h);
+    let id = view(&h, &key).unwrap().id.with("paste-question");
+    let size = h.ctx.memory(|m| m.area_rect(id)).unwrap().size();
+    assert!(size.x < 480.0 && size.y < 320.0, "{size:?}");
+    settle(&mut h);
+    assert!(guest.scancodes().is_empty());
+    // Keys meanwhile are not the guest's.
+    typed_key(&h, Key::Y, "y");
+    settle(&mut h);
+    assert!(guest.scancodes().is_empty());
+    h.get_by_label(t.con_paste_type_without).click();
+    step_until(&mut h, "typed", |_| {
+        text_typed(&guest, GuestLayout::Abnt2) == "id\necho 5\n"
+    });
+    // Or not at all.
+    guest.clear_received();
+    paste_keys(&mut h, "reboot\n");
+    h.get_by_label(t.con_paste_one_line_end);
+    settle(&mut h);
+    h.get_by_label(t.con_paste_cancel).click();
+    settle(&mut h);
+    h.run_steps(5);
+    assert!(guest.scancodes().is_empty());
+    assert!(h.query_by_label(t.con_paste_type).is_none());
+
+    // A long text: Esc stops it between two keys, and what is typed here
+    // meanwhile does not get in between.
+    let long = "A/".repeat(300);
+    paste_keys(&mut h, &long);
+    step_until(&mut h, "under way", |_| guest.scancodes().len() > 20);
+    typed_key(&h, Key::Z, "z");
+    h.step();
+    h.get_by_label(t.con_paste_stop);
+    key_event(&h, Key::Escape, Some(Key::Escape), true);
+    key_event(&h, Key::Escape, Some(Key::Escape), false);
+    h.step();
+    let sent = guest.scancodes().len();
+    settle(&mut h);
+    assert!(h.query_by_label(t.con_paste_stop).is_none());
+    // At most the keys already on their way.
+    assert!(guest.scancodes().len() <= sent + 32);
+    let typed = text_typed(&guest, GuestLayout::Abnt2);
+    assert!(
+        typed.len() < long.len() && long.starts_with(&typed),
+        "{typed}"
+    );
+    assert!(all_up(&guest));
+
+    // Another tab in the console's place stops one too.
+    guest.clear_received();
+    paste_keys(&mut h, &long);
+    step_until(&mut h, "under way", |_| guest.scancodes().len() > 20);
+    click_first(&mut h, t.tab_general);
+    settle(&mut h);
+    click_first(&mut h, t.tab_console);
+    settle(&mut h);
+    h.get_by_label(t.con_paste_stopped);
+    assert!(all_up(&guest));
+
+    // And so does the end of the session.
+    guest.clear_received();
+    paste_keys(&mut h, &long);
+    step_until(&mut h, "under way", |_| guest.scancodes().len() > 20);
+    let sessions = guest.sessions();
+    guest.disconnect_all();
+    step_until(&mut h, "reconnected", |h| {
+        guest.sessions() > sessions && connected(h, &key)
+    });
+    assert!(h.query_by_label(t.con_paste_stop).is_none());
+    guest.clear_received();
+    settle(&mut h);
+    h.run_steps(5);
+    assert!(guest.scancodes().is_empty(), "it does not go on");
+}
+
+/// Nothing on the clipboard, or an image: said, and nothing typed. The
+/// button is there in full screen and in the undocked window, and a
+/// console in keysym mode takes the characters as they are.
+#[test]
+fn paste_as_keystrokes_everywhere_and_with_nothing_to_paste() {
+    let runtime = runtime();
+    let (_server, mut h, key, guest) = focused_console(&runtime, false);
+    let t = tab_strings();
+    h.get_by_label(t.con_paste_keys).click();
+    step_until(&mut h, "no answer", |h| {
+        h.query_by_label(t.con_paste_empty).is_some()
+    });
+    h.get_by_label(t.con_paste_keys).click();
+    h.step();
+    let image = egui::ColorImage::filled([1, 1], egui::Color32::RED);
+    h.event(Event::PasteImage(std::sync::Arc::new(image)));
+    step_until(&mut h, "an image", |h| {
+        h.query_by_label(t.con_paste_empty).is_some()
+    });
+    assert!(
+        guest
+            .received()
+            .iter()
+            .all(|m| !matches!(m, xen_vnc::protocol::ClientMessage::Key { .. }))
+    );
+
+    let typed = |guest: &xen_vnc::testing::MockConsole| {
+        let downs = guest.keysyms().into_iter().filter(|(down, _)| *down);
+        downs.map(|(_, k)| k).collect::<Vec<_>>()
+    };
+    h.get_by_label(t.con_fullscreen).click();
+    settle(&mut h);
+    guest.clear_received();
+    paste_keys(&mut h, "ç€");
+    step_until(&mut h, "typed in full screen", |_| {
+        typed(&guest) == [0xe7, 0x0100_20ac]
+    });
+    h.get_by_label(t.con_exit_fullscreen).click();
+    settle(&mut h);
+
+    h.get_by_label(t.con_undock).click();
+    settle(&mut h);
+    assert!(h.state().consoles.is_undocked(&key));
+    let buttons: Vec<bool> = h
+        .get_all_by_label(t.con_paste_keys)
+        .map(|b| b.accesskit_node().is_disabled())
+        .collect();
+    assert_eq!(buttons.iter().filter(|disabled| **disabled).count(), 1);
+    guest.clear_received();
+    h.get_all_by_label(t.con_paste_keys)
+        .find(|b| !b.accesskit_node().is_disabled())
+        .unwrap()
+        .click();
+    h.step();
+    h.event(Event::Paste("ok".into()));
+    step_until(&mut h, "typed in its window", |_| {
+        typed(&guest) == [0x6f, 0x6b]
+    });
+}
+
 /// Starting a VM from the window switches to its Console tab once it runs;
 /// a shut-down VM's tab offers to start it; the host's console is dom0's.
 #[test]

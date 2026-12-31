@@ -12,12 +12,14 @@
 //! access keys, `{0}` written as named placeholders. A few are this
 //! console's own; each says so.
 
+use xen_core::consoles::{SshError, SshUnavailable};
 use xen_core::devices::{
     DeviceBlock, PageVgpuName, PusbDescription, VgpuChoiceText, VgpuTypeName, VtpmRefusal,
     VtpmUnavailable,
 };
 use xen_core::memory::{DmcUnavailable, MemoryConfirm};
 use xen_core::operations::DeviceKind;
+use xen_core::settings::SshConsole;
 use xen_core::vcpus::VcpuBlock;
 
 use crate::i18n::fill;
@@ -217,6 +219,21 @@ string_table! {
     ssh_missing = "The file associated with your external SSH console doesn't exist. Please check that you have selected a valid file.",
     ssh_failed = "Your external SSH console could not be launched. Please check that you have selected a valid file.",
     ssh_configure = "Configure SSH Console",
+    /// This console's own, as the rest of the SSH texts below.
+    ssh_no_terminal = "No terminal was found on this computer. Install one, or set the terminal's command in Options > External Tools.",
+    /// `{program}`: the program of the command set in Options
+    ssh_terminal_missing = "The terminal set in Options > External Tools was not found: {program}",
+    ssh_terminal_failed = "The terminal could not be started: {error}",
+    ssh_bad_user = "\"{user}\" is not a login name. Choose the SSH user of this VM again.",
+    ssh_why_windows = "SSH is not offered for Windows guests.",
+    ssh_why_not_running = "SSH needs the VM to be running.",
+    ssh_why_no_guest_address = "The guest tools report no IP address for this VM.",
+    ssh_why_host_down = "This server is unavailable.",
+    ssh_why_no_host_address = "This server has no management IP address.",
+    ssh_user_title = "SSH User",
+    ssh_user_blurb = "The user that SSH logs in as on '{vm}'. Leave it empty for {user}.",
+    ssh_user_label = "User:",
+    ssh_user_invalid = "Use letters, digits, '.', '_' and '-', starting with a letter, a digit or '_'.",
     /// This console's own (external client instead of the embedded one).
     rdp_open = "Open Remote Desktop",
     rdp_turn_on = "Turn on Remote Desktop",
@@ -237,6 +254,10 @@ string_table! {
     tools_ssh_group = "External SSH Console",
     /// This console's own: the platform's terminal with OpenSSH.
     tools_system = "System terminal (ssh)",
+    /// This console's own: in the empty field of the terminal's command.
+    tools_terminal = "Default, or e.g. kitty --hold",
+    /// This console's own.
+    tools_terminal_hint = "The terminal to run ssh in: a program and its arguments, which ssh and the address are added to. Empty for the system's terminal.",
     tools_putty = "PuTTY",
     tools_openssh = "OpenSSH",
     /// This console's own.
@@ -420,5 +441,39 @@ pub fn device_title(kind: &DeviceKind) -> String {
         DeviceKind::Memory { vm } => fill(s.op_memory, &[("vm", vm)]),
         DeviceKind::Vcpus { vm } => fill(s.op_vcpus, &[("vm", vm)]),
         DeviceKind::EnableRdp { vm } => fill(s.op_enable_rdp, &[("vm", vm)]),
+    }
+}
+
+/// Why a console offers no SSH.
+pub fn ssh_unavailable_text(why: SshUnavailable) -> &'static str {
+    let d = dev_strings();
+    match why {
+        SshUnavailable::Windows => d.ssh_why_windows,
+        SshUnavailable::NotRunning => d.ssh_why_not_running,
+        SshUnavailable::NoGuestAddress => d.ssh_why_no_guest_address,
+        SshUnavailable::HostDown => d.ssh_why_host_down,
+        SshUnavailable::NoHostAddress => d.ssh_why_no_host_address,
+    }
+}
+
+/// Why the SSH console's command line could not be made.
+pub fn ssh_error_text(error: &SshError) -> String {
+    let d = dev_strings();
+    match error {
+        SshError::NotConfigured => d.ssh_not_configured.to_owned(),
+        SshError::Missing(_) => d.ssh_missing.to_owned(),
+        SshError::NoTerminal => d.ssh_no_terminal.to_owned(),
+        SshError::TerminalMissing(program) => fill(d.ssh_terminal_missing, &[("program", program)]),
+        SshError::BadUser(user) => fill(d.ssh_bad_user, &[("user", user)]),
+    }
+}
+
+/// Why the SSH console's program did not start. The original's text speaks
+/// of a file the user selected, which the system's terminal is not.
+pub fn ssh_launch_error_text(console: SshConsole, error: &std::io::Error) -> String {
+    let d = dev_strings();
+    match console {
+        SshConsole::System => fill(d.ssh_terminal_failed, &[("error", &error.to_string())]),
+        SshConsole::Putty | SshConsole::OpenSsh => d.ssh_failed.to_owned(),
     }
 }

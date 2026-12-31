@@ -52,6 +52,40 @@ string_table! {
     con_gone = "This console is no longer available.",
     con_undocked_here = "The console is in its own window. Use Redock to bring it back.",
     con_window_title = "{name} - Console",
+    /// The menu next to Undock
+    con_open_in = "Open In",
+    con_new_window = "New Window (Alt+Shift+U)",
+    con_system_terminal = "System Terminal (SSH)",
+    /// `{user}`: the login name
+    con_ssh_user = "SSH User: {user}...",
+    con_keyboard = "Guest Keyboard",
+    /// The same button when a layout is chosen: `{layout}`, its name
+    con_keyboard_chosen = "Guest Keyboard: {layout}",
+    con_keyboard_same = "Same as Mine",
+    con_keyboard_us = "US",
+    con_keyboard_abnt2 = "Portuguese (Brazil, ABNT2)",
+    con_keyboard_hint = "The keyboard layout set inside the guest. Choose it when it is not yours: the characters you type are then sent with the keys that type them there.",
+    con_keyboard_keysyms = "This console already follows your keyboard's layout.",
+    con_paste_keys = "Paste as Keystrokes",
+    con_paste_hint = "Types the text of your clipboard into the guest key by key, for guests that do not take the clipboard.",
+    con_paste_empty = "The clipboard has no text.",
+    con_paste_stopped = "Typing the clipboard stopped: the console was closed or hidden.",
+    /// `{typed}`, `{total}`: characters
+    con_paste_progress = "Typing the clipboard: {typed} of {total} characters.",
+    con_paste_stop = "Stop (Esc)",
+    /// `{count}`: characters; `{seconds}`: how long it takes
+    con_paste_size = "{count} characters will be typed, in about {seconds} s.",
+    con_paste_one_line_end = "The text has a line end. It presses Enter in the guest, which can run a command.",
+    /// `{count}`: line ends, two or more
+    con_paste_line_ends = "The text has {count} line ends. Each one presses Enter in the guest, which can run a command.",
+    con_paste_which = "Which keyboard layout does the guest use?",
+    con_paste_missing = "These characters cannot be typed in the guest. If you continue, they are left out:",
+    /// `{count}`: how many characters are not listed
+    con_paste_more = "and {count} more",
+    con_paste_type = "Type",
+    con_paste_type_without = "Type Without Them",
+    con_paste_cancel = "Cancel",
+    con_cannot_type = "The guest's keyboard layout cannot type that character.",
     /// `{updates}`, `{kilobytes}`: per second
     con_stats_rate = "{updates} updates/s, {kilobytes} kB/s",
     /// `{median}`, `{p95}`: milliseconds between updates
